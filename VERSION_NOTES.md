@@ -2,6 +2,19 @@
 
 Newest first.
 
+## 1.0.1 (2026-12-03)
+
+- **Version 1.0.1** (versionCode 1001) on both Take a Break and Take a Break Watcher.
+- **Auto-pause video/media on time limit reached (`MediaPauser`):** When the daily time-limit overlay (`TIME_UP`) appears and no phone/VoIP call is active, Take a Break requests permanent media audio focus (`AUDIOFOCUS_GAIN`) and dispatches pause-only `KEYCODE_MEDIA_PAUSE`, pausing playback cleanly and releasing focus once the overlay is dismissed.
+- **Clock & time-zone manipulation monitoring (`TimeChangeMonitor`, `TimeChangeReceiver`):** Detects wall-clock jumps ≥ 2 minutes (comparing wall time against monotonic uptime per boot, with anti-creep re-anchoring and zero DST false alarms) and time-zone offset shifts, reporting alerts via an optional SMS toggle (**Device date, time, or time zone is changed**) in **Text Message Alerts** and first-time setup.
+- **Hardened midnight rollover & 5-minute extensions:** Synchronized `Prefs.ensureToday` archives the departing day before resetting and restores a day's archived usage if the clock jumps forward and back; 5-minute extensions are anchored to monotonic `elapsedRealtime()` so rolling the clock backward cannot stretch them; capped single-tick accumulation delta to guard against sleep/freeze spikes.
+- **Weekly Summary tab, compact encrypted daily history, weekly SMS, & CSV/Text export:**
+  - Added a **`Today` | `Weekly Summary`** tab switcher inside **Time Spent on Apps** showing `< Prev` / `Next >` 7-day navigation, daily average, weekly total, top 5 apps (expandable to all apps), and a 7-day daily breakdown.
+  - Stored up to 365 days of daily per-app usage offline in a tiny dictionary-indexed GZIP file encrypted at rest with an `AndroidKeyStore` AES-256-GCM key (`UsageHistoryStore`, `UsageHistoryCodec`).
+  - Added **Export Usage Data (CSV / Text)** using Android's Storage Access Framework (`ACTION_CREATE_DOCUMENT`, zero extra storage permissions).
+  - Added optional scheduled **Weekly screen-time summary** SMS (`WeeklySummaryWorker`, default **Sunday at 9:00 AM**, day and time configurable) reporting average daily screen time and top 5 apps for the past 7 completed days.
+- Files: MediaPauser.kt (new), TimeChangeMonitor.kt (new), TimeChangeReceiver.kt (new), UsageHistoryCodec.kt (new), UsageHistoryStore.kt (new), WeeklySummaryWorker.kt (new), AppLockAccessibilityService.kt, Prefs.kt, PeerLink.kt, TimeSpentActivity.kt, SmsAlertsActivity.kt, PermissionsSetupActivity.kt, AeroGlassUi.kt, TakeABreakApp.kt, BootReceiver.kt, PeerCheckWorker.kt, DailyStatusWorker.kt, MainActivity.kt, DebugActivity.kt, AndroidManifest.xml, strings.xml, build.gradle.kts, unit tests under takeabreak/src/test/. Watcher: build.gradle.kts, MainActivity.kt. Docs: README.md, ARCHITECTURE.md, VERSION_NOTES.md.
+
 ## 1.0 (2026-11-26)
 
 - **Version 1.0** (versionCode 1000) release for both Take a Break and Take a Break Watcher.

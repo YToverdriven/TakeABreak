@@ -18,11 +18,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import java.time.DayOfWeek
 import java.util.Calendar
 
 /**
  * PIN-gated configuration page for SMS alerts: destination phone number, per-event toggles,
- * daily status check time (default 8:00 PM), SMS permission, and retry queue status.
+ * daily status check time (default 8:00 PM), weekly summary schedule (default Sunday 9:00 AM),
+ * SMS permission, and retry queue status.
  */
 class SmsAlertsActivity : PinLockedActivity() {
     private lateinit var phoneInput: EditText
@@ -32,6 +34,9 @@ class SmsAlertsActivity : PinLockedActivity() {
     private lateinit var testBtn: Button
     private lateinit var dailyTimeLabel: TextView
     private lateinit var changeTimeBtn: Button
+    private lateinit var weeklyScheduleLabel: TextView
+    private lateinit var changeWeeklyDayBtn: Button
+    private lateinit var changeWeeklyTimeBtn: Button
 
     private val queueReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -176,6 +181,14 @@ class SmsAlertsActivity : PinLockedActivity() {
             Prefs.setAlertDayUnlockEnabled(this@SmsAlertsActivity, checked)
         }
 
+        val timeChangeCb = AeroGlassUi.createGlassCheckBox(
+            this,
+            "Device date, time, or time zone is changed",
+            Prefs.isAlertTimeChangeEnabled(this),
+        ) { checked ->
+            Prefs.setAlertTimeChangeEnabled(this@SmsAlertsActivity, checked)
+        }
+
         val dailyStatusCb = AeroGlassUi.createGlassCheckBox(
             this,
             "Once-a-day status check",
@@ -210,6 +223,56 @@ class SmsAlertsActivity : PinLockedActivity() {
         timeRow.addView(dailyTimeLabel)
         timeRow.addView(changeTimeBtn)
 
+        val weeklySummaryCb = AeroGlassUi.createGlassCheckBox(
+            this,
+            "Weekly screen-time summary (daily average & top 5 apps)",
+            Prefs.isWeeklySummaryEnabled(this),
+        ) { checked ->
+            Prefs.setWeeklySummaryEnabled(this@SmsAlertsActivity, checked)
+            WeeklySummaryWorker.syncSchedule(this@SmsAlertsActivity)
+            refreshWeeklyScheduleUi()
+        }
+
+        val weeklyScheduleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28f), dp(4f), 0, dp(4f))
+        }
+
+        weeklyScheduleLabel = TextView(this).apply {
+            textSize = 14.5f
+            typeface = AeroGlassUi.minimalistFont(light = false)
+            setTextColor(AeroGlassUi.TEXT_SECONDARY)
+            setPadding(0, 0, 0, dp(6f))
+        }
+
+        val weeklyButtonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        changeWeeklyDayBtn = AeroGlassUi.createCompactGlassButton(
+            this,
+            "Change Day",
+            AeroGlassUi.GlassTone.LIQUID_CLEAR,
+        ) {
+            showWeeklyDayPicker()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8f)
+        }
+
+        changeWeeklyTimeBtn = AeroGlassUi.createCompactGlassButton(
+            this,
+            "Change Time",
+            AeroGlassUi.GlassTone.LIQUID_CLEAR,
+        ) {
+            showWeeklyTimePicker()
+        }
+
+        weeklyButtonsRow.addView(changeWeeklyDayBtn)
+        weeklyButtonsRow.addView(changeWeeklyTimeBtn)
+        weeklyScheduleBlock.addView(weeklyScheduleLabel)
+        weeklyScheduleBlock.addView(weeklyButtonsRow)
+
         togglesCard.addView(togglesHeader)
         togglesCard.addView(newAppCb)
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
@@ -217,8 +280,13 @@ class SmsAlertsActivity : PinLockedActivity() {
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
         togglesCard.addView(dayUnlockCb)
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
+        togglesCard.addView(timeChangeCb)
+        togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
         togglesCard.addView(dailyStatusCb)
         togglesCard.addView(timeRow)
+        togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
+        togglesCard.addView(weeklySummaryCb)
+        togglesCard.addView(weeklyScheduleBlock)
 
         // Card 3: SMS Status
         val statusCard = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
@@ -250,6 +318,7 @@ class SmsAlertsActivity : PinLockedActivity() {
         setContentView(AeroGlassUi.wrapScrollableScreen(this, column))
 
         refreshDailyTimeUi()
+        refreshWeeklyScheduleUi()
         refreshStatus()
     }
 
@@ -277,6 +346,7 @@ class SmsAlertsActivity : PinLockedActivity() {
             SmsAlerts.clearQueue(this)
             WatcherMessages.syncConfig(this)
             DailyStatusWorker.syncSchedule(this)
+            WeeklySummaryWorker.syncSchedule(this)
             toast("Phone number cleared; SMS alerts disabled")
             refreshStatus()
             return
@@ -290,6 +360,7 @@ class SmsAlertsActivity : PinLockedActivity() {
         phoneInput.setText(normalized)
         WatcherMessages.syncConfig(this)
         DailyStatusWorker.syncSchedule(this)
+        WeeklySummaryWorker.syncSchedule(this)
         toast("Phone number saved and synced to Watcher")
         refreshStatus()
     }
@@ -345,6 +416,43 @@ class SmsAlertsActivity : PinLockedActivity() {
         )
     }
 
+    private fun showWeeklyDayPicker() {
+        val currentDay = Prefs.getWeeklySummaryDayOfWeek(this)
+        showManagedDialog(
+            AeroGlassUi.createGlassDayOfWeekDialog(
+                context = this,
+                title = "Weekly Summary Day",
+                selectedIsoDay = currentDay,
+            ) { selectedIsoDay ->
+                Prefs.setWeeklySummaryDayOfWeek(this, selectedIsoDay)
+                WeeklySummaryWorker.syncSchedule(this)
+                refreshWeeklyScheduleUi()
+                val dayName = WeeklySummaryWorker.dayName(DayOfWeek.of(selectedIsoDay))
+                toast("Weekly summary day set to $dayName")
+            },
+        )
+    }
+
+    private fun showWeeklyTimePicker() {
+        val hour = Prefs.getWeeklySummaryHour(this)
+        val minute = Prefs.getWeeklySummaryMinute(this)
+        val is24Hour = DateFormat.is24HourFormat(this)
+        showManagedDialog(
+            AeroGlassUi.createGlassTimePickerDialog(
+                context = this,
+                title = "Weekly Summary Time",
+                initialHour = hour,
+                initialMinute = minute,
+                is24Hour = is24Hour,
+            ) { selectedHour, selectedMinute ->
+                Prefs.setWeeklySummaryTime(this, selectedHour, selectedMinute)
+                WeeklySummaryWorker.syncSchedule(this)
+                refreshWeeklyScheduleUi()
+                toast("Weekly summary time set to ${formatTime(selectedHour, selectedMinute)}")
+            },
+        )
+    }
+
     private fun refreshDailyTimeUi() {
         if (!::dailyTimeLabel.isInitialized) return
         val enabled = Prefs.isDailyStatusEnabled(this)
@@ -352,6 +460,21 @@ class SmsAlertsActivity : PinLockedActivity() {
         val minute = Prefs.getDailyStatusMinute(this)
         dailyTimeLabel.text = getString(R.string.daily_status_scheduled_time, formatTime(hour, minute))
         changeTimeBtn.isEnabled = enabled
+    }
+
+    private fun refreshWeeklyScheduleUi() {
+        if (!::weeklyScheduleLabel.isInitialized) return
+        val enabled = Prefs.isWeeklySummaryEnabled(this)
+        val day = DayOfWeek.of(Prefs.getWeeklySummaryDayOfWeek(this))
+        val hour = Prefs.getWeeklySummaryHour(this)
+        val minute = Prefs.getWeeklySummaryMinute(this)
+        weeklyScheduleLabel.text = getString(
+            R.string.weekly_summary_scheduled,
+            WeeklySummaryWorker.dayName(day),
+            formatTime(hour, minute),
+        )
+        changeWeeklyDayBtn.isEnabled = enabled
+        changeWeeklyTimeBtn.isEnabled = enabled
     }
 
     private fun formatTime(hour: Int, minute: Int): String {

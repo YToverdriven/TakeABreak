@@ -25,6 +25,7 @@ class DailyStatusWorker(context: Context, params: WorkerParameters) : Worker(con
         }
 
         val today = Prefs.currentDateKey()
+        UsageHistoryStore.checkpointToday(app)
         if (Prefs.getLastDailyStatusDate(app) != today) {
             Prefs.setLastDailyStatusDate(app, today)
             val acc = if (isAccessibilityEnabled(app)) "ON" else "OFF"

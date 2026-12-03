@@ -411,8 +411,8 @@ class MainActivity : Activity() {
 
     private fun appVersion(): String = try {
         @Suppress("DEPRECATION")
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.1"
     } catch (_: Exception) {
-        "1.0"
+        "1.0.1"
     }
 }

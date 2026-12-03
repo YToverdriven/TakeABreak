@@ -13,8 +13,8 @@ android {
         applicationId = "com.takeabreak.controller"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1000
-        versionName = "1.0"
+        versionCode = 1001
+        versionName = "1.0.1"
     }
 
     val keystorePropsFile = rootProject.file("keystore.properties")
@@ -91,4 +91,5 @@ dependencies {
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+    testImplementation("junit:junit:4.13.2")
 }

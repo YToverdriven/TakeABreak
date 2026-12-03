@@ -1,6 +1,6 @@
 # Take a Break — Technical Architecture
 
-**Version 1.0**
+**Version 1.0.1**
 
 This document explains how **Take a Break** and **Take a Break Watcher** work internally, including blocking mechanics, cross-app security, tamper detection, SMS delivery guarantees, setup state machines, and build/signing structure.
 
@@ -57,11 +57,16 @@ Both apps target **API 34** with **minSdk 26** (Android 8.0+), zero third-party 
 
 - **No `SYSTEM_ALERT_WINDOW` required:** Works without "Display over other apps" and can draw above screen-pinned apps.
 - **Screen-pinning escape safety:** System navigation bar and gesture regions remain outside the overlay bounds so Back + Overview or swipe-up-and-hold unpinning gestures continue reaching the system.
+- **Automatic media pause on time-up (`MediaPauser`):** When a `TIME_UP` overlay appears (and no phone/VoIP call is active), [MediaPauser](takeabreak/src/main/java/com/takeabreak/controller/MediaPauser.kt) requests permanent media audio focus (`AUDIOFOCUS_GAIN`) and dispatches `KEYCODE_MEDIA_PAUSE`, pausing active video/audio playback behind the overlay until the overlay is dismissed.
 - **Configuration & lock-screen handling:** Rebuilds cleanly on screen rotation. When the device lock screen appears, the overlay is dismissed and all active visits end. If Android refuses overlay attachment, the service falls back to `GLOBAL_ACTION_HOME`.
 
-### Foreground Usage Accounting
+### Foreground Usage Accounting & Encrypted History (`UsageHistoryStore`)
 
-Foreground time is accumulated only while an app is visible and `BlockOverlay` is hidden. Usage is flushed to `SharedPreferences` roughly once per second—and immediately whenever any Take a Break Activity becomes visible (`ACTION_OUR_SCREEN_VISIBLE`)—so [TimeSpentActivity](takeabreak/src/main/java/com/takeabreak/controller/TimeSpentActivity.kt) reflects up-to-the-second totals. Usage counters, day-unlocks, and 5-minute extensions automatically roll over when `LocalDate.now()` (`BASIC_ISO_DATE`) changes.
+Foreground time is accumulated only while an app is visible and `BlockOverlay` is hidden (with a safety cap preventing sleep/freeze gaps from dumping phantom time into usage). Usage is flushed to `SharedPreferences` roughly once per second—and immediately whenever any Take a Break Activity becomes visible (`ACTION_OUR_SCREEN_VISIBLE`)—so [TimeSpentActivity](takeabreak/src/main/java/com/takeabreak/controller/TimeSpentActivity.kt) reflects up-to-the-second totals.
+
+- **Midnight rollover & clock-jump resilience:** When `LocalDate.now()` (`BASIC_ISO_DATE`) changes, [Prefs](takeabreak/src/main/java/com/takeabreak/controller/Prefs.kt) archives the departing day into [UsageHistoryStore](takeabreak/src/main/java/com/takeabreak/controller/UsageHistoryStore.kt) before resetting live daily counters, and restores a date's archived usage if the clock is moved forward and back. The 5-minute extension is anchored to monotonic `SystemClock.elapsedRealtime()` so rolling the clock backward cannot stretch it.
+- **Compact encrypted storage:** [UsageHistoryCodec](takeabreak/src/main/java/com/takeabreak/controller/UsageHistoryCodec.kt) encodes daily per-app totals (whole seconds) using a deduplicated package-name dictionary compressed with GZIP (keeping up to 365 days in a few kilobytes), and `UsageHistoryStore` encrypts the file at rest with an `AndroidKeyStore` AES-256-GCM key using atomic writes in app-private storage (`filesDir/usage_history.bin`).
+- **Weekly Summary & export:** `TimeSpentActivity` provides **Today** and **Weekly Summary** tabs (7-day rolling views, daily averages, top 5 apps, daily breakdown) plus **CSV** and **Text** export via Android's Storage Access Framework (`ACTION_CREATE_DOCUMENT`, zero storage permissions required).
 
 ---
 
@@ -82,7 +87,7 @@ First-time setup (`EXTRA_FIRST_SETUP = true`) runs an 8-screen state machine tha
 1. **Welcome** → begins setup.
 2. **Enable Accessibility Service** → disables its button and reveals **Next** if already enabled; otherwise shows an explanation dialog before opening `Settings.ACTION_ACCESSIBILITY_SETTINGS`. On return (`onResume`), skips straight to Screen 4 if enabled or routes to Screen 3 if not.
 3. **Restricted Settings** → explains Android 13+ / GrapheneOS behavior and opens `Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS` (falling back to `ACTION_APPLICATION_SETTINGS` → `ACTION_SETTINGS`) rather than `ACTION_APPLICATION_DETAILS_SETTINGS`, because Android hides the `⋮ → Allow restricted settings` option when App Info is launched directly. **Next** unlocks once Accessibility is enabled.
-4. **SMS Permission & Alert Configuration** → requests `SEND_SMS` (with a Restricted Settings fallback if denied). During first-time setup, allows optional phone number entry (country code spinner + automatic dash formatting), all four SMS event toggles, and the daily status `TimePickerDialog`. **Next** unlocks once `SEND_SMS` is granted (phone number remains optional; if omitted, both apps show a home-screen reminder that a PIN is required to set it later).
+4. **SMS Permission & Alert Configuration** → requests `SEND_SMS` (with a Restricted Settings fallback if denied). During first-time setup, allows optional phone number entry (country code spinner + automatic dash formatting), all SMS event toggles (including time/timezone manipulation and weekly summary), and schedule pickers for daily status and weekly summary. **Next** unlocks once `SEND_SMS` is granted (phone number remains optional; if omitted, both apps show a home-screen reminder that a PIN is required to set it later).
 5. **Mandatory Watcher Check** → probes Watcher via `PeerLink.probeWatcherSetup` (`ACTION_PING`, `reason = "setup_check"`).
    - If Watcher replies with `ACTION_PONG` (`EXTRA_SETUP_COMPLETE = true`) on initial arrival, displays the **"Watcher Is Already Set Up"** bypass screen.
    - If Watcher is missing or disabled, displays an install/enable notice and keeps **Continue** disabled.
@@ -115,6 +120,7 @@ Both apps run symmetric monitoring modules ([controller PeerLink](takeabreak/src
   - `ACTION_PACKAGE_CHANGED` → inspects enabled/disabled transitions.
   - `ACTION_PACKAGE_ADDED` (controller only, ignoring updates) → `NEW_APP` alert while accessibility service is active, or resyncs config if Watcher was installed.
 - **Immediate accessibility-off detection:** `AppLockAccessibilityService` detects unbind/destroy transitions from `ENABLED` → `DISABLED` and fires `ALERT: Take a Break accessibility service was turned off!` (never before first enable, and not during updates while still enabled). Watcher independently checks `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` as a backup and deduplicates if the controller already reported the event via `AlertMessageReceiver`.
+- **Clock & time-zone manipulation detection (`TimeChangeMonitor` + `TimeChangeReceiver`):** Anchors wall clock (`System.currentTimeMillis`) against monotonic uptime (`SystemClock.elapsedRealtime`), boot count (`Settings.Global.BOOT_COUNT`), and time-zone ID/offset. Triggers on `TIME_SET`, `TIMEZONE_CHANGED`, service ticks, boot, and hourly checks when wall clock jumps by ≥ 2 minutes (with anti-creep re-anchoring so repeated small nudges still get caught) or when the time zone shifts to a different offset (Daylight Saving Time transitions keep the same zone ID and never false-alarm).
 - **Battery-friendly periodic checks (`PeerCheckWorker` + `BootReceiver`):** Disable and force-stop do not wake a stopped receiver, so each app inspects peer state at boot, on process UI open, and via a 1-hour `PeriodicWorkRequest` (`ExistingPeriodicWorkPolicy.KEEP`, no foreground service, no polling loop). Each check also sends `ACTION_PING` (with `FLAG_INCLUDE_STOPPED_PACKAGES`) and logs whether `ACTION_PONG` returns.
 
 ---
@@ -132,9 +138,11 @@ When the alert phone number or tamper-alert toggle changes in Take a Break (duri
 | New app installed | Controller | `ALERT: New app installed: <package>` |
 | Tamper / accessibility off | Surviving peer | `ALERT: <Peer> was uninstalled!`, `was disabled!`, `storage was cleared!`, `was stopped or its storage was cleared!`, or `ALERT: Take a Break accessibility service was turned off!` |
 | PIN unlock on blocked app | Controller | `ALERT: PIN entered to unlock <App>.` or `ALERT: PIN entered to unlock <App> for the rest of the day.` |
+| Clock / time zone changed | Controller | `ALERT: Device clock was changed (<+/-delta>; automatic time is ON/OFF).` / `ALERT: Device time zone changed (<old> -> <new>, <+/-offset>; automatic time zone is ON/OFF).` |
 | Daily status check (`DailyStatusWorker`) | Controller | `Take a Break daily status: Accessibility ON/OFF, Watcher <status>, <N> locked, <M> limited.` |
+| Weekly summary (`WeeklySummaryWorker`) | Controller | `Take a Break weekly summary (<range>): Avg <X>/day (total <Y>). Top apps: 1. <App> (<T>), ...` |
 
-[DailyStatusWorker](takeabreak/src/main/java/com/takeabreak/controller/DailyStatusWorker.kt) schedules a `OneTimeWorkRequest` to the configured local time (default `20:00`), records `last_daily_status_date` so it can never fire twice on the same calendar day, and reschedules for the next day.
+[DailyStatusWorker](takeabreak/src/main/java/com/takeabreak/controller/DailyStatusWorker.kt) schedules a `OneTimeWorkRequest` to the configured local time (default `20:00`), records `last_daily_status_date` so it can never fire twice on the same calendar day, and reschedules for the next day. [WeeklySummaryWorker](takeabreak/src/main/java/com/takeabreak/controller/WeeklySummaryWorker.kt) schedules a `OneTimeWorkRequest` to the configured day of week and local time (default Sunday `09:00`), summarizes the past 7 full days, records `last_weekly_summary_date` to prevent duplicates, and reschedules for next week.
 
 ### Durable Outbox & Anti-Spam Protections (`SmsAlerts`)
 

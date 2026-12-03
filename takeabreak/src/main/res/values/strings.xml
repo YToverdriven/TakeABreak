@@ -10,8 +10,12 @@
     <string name="enter_current_pin">Enter current PIN</string>
     <string name="sms_alerts_title">Text Message Alerts</string>
     <string name="daily_status_scheduled_time">Scheduled time: %1$s</string>
+    <string name="weekly_summary_scheduled">Scheduled: %1$s at %2$s</string>
     <string name="time_spent_title">Time Spent on Apps</string>
+    <string name="time_spent_tab_today">Today</string>
+    <string name="time_spent_tab_weekly">Weekly Summary</string>
     <string name="time_spent_empty">No usage recorded yet today.\nOpen some apps (with Accessibility Service enabled) to start tracking.</string>
+    <string name="weekly_summary_empty">No usage recorded for this 7-day period yet.\nDaily totals are saved automatically as you use your phone.</string>
     <string name="usage_limits_title">App Usage Limits</string>
     <string name="setup_title">Setup &amp; Permissions</string>
     <string name="restricted_settings_help_button">Restricted Settings Help &amp; Apps Settings</string>

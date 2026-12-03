@@ -1,6 +1,6 @@
 # Take a Break
 
-**Version 1.0**
+**Version 1.0.1**
 
 Take a Break is an offline Android accountability suite for people who want to spend less time on their phones.
 
@@ -24,13 +24,15 @@ Install **both** APKs (`Take a Break` and `Take a Break Watcher`) from the same 
 ## Features
 
 - **PIN-Locked Apps:** Choose any apps (such as browsers, social media, shopping apps, or VPNs) that can only be opened after entering a 4+ digit PIN. Essential apps like Phone and Settings can never be blocked.
-- **Daily Time Limits:** Set per-app daily usage caps (from 1 minute up to 23h 59m) that reset automatically at midnight. When time runs out, the user can either take a single 5-minute extension per app per day or have the PIN entered to unlock the app for the rest of the day.
-- **Today's Time Spent:** View a sorted breakdown of foreground time spent in each app today without needing the PIN.
+- **Daily Time Limits:** Set per-app daily usage caps (from 1 minute up to 23h 59m) that reset automatically at midnight. When time runs out, active video/media playback pauses automatically and the user can either take a single 5-minute extension per app per day or have the PIN entered to unlock the app for the rest of the day.
+- **Time Spent & Weekly Summary:** View both **Today** and a **Weekly Summary** tab inside **Time Spent on Apps** (no PIN required), showing daily averages, 7-day breakdown, and top apps. Daily usage history is stored offline in compact, compressed, Android Keystore AES-256-GCM encrypted storage and can be exported as **CSV** or **Text (.txt)**.
 - **Text Message Alerts (Optional):** Send direct SIM SMS alerts to an accountability partner—with automatic airplane-mode/no-service queuing and anti-spam protections—when:
   - A new app is installed
   - Take a Break or Watcher is uninstalled, disabled, reset, or Accessibility Service is turned off
   - The PIN is entered to unlock a blocked or time-limited app
+  - The device's date, time, or time zone is changed
   - A once-a-day status check runs (customizable time, default 8:00 PM)
+  - A weekly screen-time summary runs (customizable day & time, default Sunday 9:00 AM, detailing daily average screen time and top 5 apps)
 - **Companion Tamper Monitoring (`Take a Break Watcher`):** Watches Take a Break in the background without battery-draining loops and sends an SMS alert if Take a Break is removed or disabled.
 - **Guided First-Time Setup:** Both apps include a step-by-step setup wizard covering Accessibility Service, Android 13+ / GrapheneOS Restricted Settings, SMS permissions, Watcher pairing, PIN creation, app blocking, and time limits.
 

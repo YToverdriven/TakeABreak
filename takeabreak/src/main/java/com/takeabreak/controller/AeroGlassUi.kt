@@ -868,6 +868,58 @@ object AeroGlassUi {
         )
     }
 
+    /** Builds a Liquid Glass day-of-week picker dialog (Sunday first, ISO DayOfWeek values). */
+    fun createGlassDayOfWeekDialog(
+        context: Context,
+        title: String,
+        selectedIsoDay: Int,
+        onDaySelected: (Int) -> Unit,
+    ): AlertDialog {
+        val days = listOf(
+            java.time.DayOfWeek.SUNDAY,
+            java.time.DayOfWeek.MONDAY,
+            java.time.DayOfWeek.TUESDAY,
+            java.time.DayOfWeek.WEDNESDAY,
+            java.time.DayOfWeek.THURSDAY,
+            java.time.DayOfWeek.FRIDAY,
+            java.time.DayOfWeek.SATURDAY,
+        )
+        lateinit var dialog: AlertDialog
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        for (day in days) {
+            val isSelected = day.value == selectedIsoDay
+            val btn = createGlassButton(
+                context = context,
+                label = WeeklySummaryWorker.dayName(day),
+                tone = if (isSelected) GlassTone.LIQUID_SKY else GlassTone.LIQUID_CLEAR,
+            ) {
+                onDaySelected(day.value)
+                dialog.dismiss()
+            }.apply {
+                minHeight = dp(context, 46f)
+                minimumHeight = dp(context, 46f)
+                textSize = 15.5f
+                setPadding(dp(context, 16f), dp(context, 8f), dp(context, 16f), dp(context, 10f))
+            }
+            list.addView(btn)
+        }
+        dialog = createGlassDialog(
+            context = context,
+            title = title,
+            customView = list,
+            negativeText = "Cancel",
+            onNegative = { dlg -> dlg.dismiss() },
+            maxWidthDp = 360f,
+        )
+        return dialog
+    }
+
     /**
      * Pure white center canvas with ONLY a minimal sky-blue wash at the very top edge
      * (above the heading) and a minimal nature-green wash at the very bottom edge.

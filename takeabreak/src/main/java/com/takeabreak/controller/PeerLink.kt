@@ -58,7 +58,15 @@ object PeerLink {
     private const val MAX_LOG = 12
 
     private enum class State { MISSING, DISABLED, STOPPED, OK }
-    private enum class AlertType { NEW_APP, OTHER_UNINSTALL, TAMPER, PIN_UNLOCK, DAILY_STATUS }
+    private enum class AlertType {
+        NEW_APP,
+        OTHER_UNINSTALL,
+        TAMPER,
+        PIN_UNLOCK,
+        TIME_CHANGE,
+        DAILY_STATUS,
+        WEEKLY_SUMMARY,
+    }
 
     @Volatile
     private var checkedThisProcess = false
@@ -159,6 +167,18 @@ object PeerLink {
     @Synchronized
     fun reportDailyStatus(context: Context, message: String) {
         deliver(context.applicationContext, AlertType.DAILY_STATUS, message)
+    }
+
+    /** Called by [WeeklySummaryWorker] for the scheduled weekly screen-time SMS. */
+    @Synchronized
+    fun reportWeeklySummary(context: Context, message: String) {
+        deliver(context.applicationContext, AlertType.WEEKLY_SUMMARY, message)
+    }
+
+    /** Called by [TimeChangeMonitor] when device time or time zone manipulation is detected. */
+    @Synchronized
+    fun reportTimeChange(context: Context, message: String) {
+        deliver(context.applicationContext, AlertType.TIME_CHANGE, message)
     }
 
     fun partnerStatusShort(context: Context): String = when (inspect(context.applicationContext)) {
@@ -337,7 +357,9 @@ object PeerLink {
             AlertType.NEW_APP -> Prefs.isAlertNewAppEnabled(context)
             AlertType.TAMPER -> Prefs.isAlertTamperEnabled(context)
             AlertType.PIN_UNLOCK -> Prefs.isAlertDayUnlockEnabled(context)
+            AlertType.TIME_CHANGE -> Prefs.isAlertTimeChangeEnabled(context)
             AlertType.DAILY_STATUS -> Prefs.isDailyStatusEnabled(context)
+            AlertType.WEEKLY_SUMMARY -> Prefs.isWeeklySummaryEnabled(context)
             AlertType.OTHER_UNINSTALL -> false
         }
         if (!smsAllowed) return

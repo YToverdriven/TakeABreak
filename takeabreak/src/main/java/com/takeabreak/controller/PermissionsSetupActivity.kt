@@ -25,6 +25,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import java.time.DayOfWeek
 import java.util.Calendar
 
 /**
@@ -83,6 +84,9 @@ class PermissionsSetupActivity : Activity() {
     private var step4PhoneInput: EditText? = null
     private var step4DailyTimeLabel: TextView? = null
     private var step4ChangeTimeBtn: Button? = null
+    private var step4WeeklyScheduleLabel: TextView? = null
+    private var step4WeeklyDayBtn: Button? = null
+    private var step4WeeklyTimeBtn: Button? = null
     private var step6PinInput: EditText? = null
     private var step6ConfirmInput: EditText? = null
     private var step7ActionBtn: Button? = null
@@ -297,6 +301,9 @@ class PermissionsSetupActivity : Activity() {
         step4PhoneInput = null
         step4DailyTimeLabel = null
         step4ChangeTimeBtn = null
+        step4WeeklyScheduleLabel = null
+        step4WeeklyDayBtn = null
+        step4WeeklyTimeBtn = null
         step6PinInput = null
         step6ConfirmInput = null
         step7ActionBtn = null
@@ -587,6 +594,14 @@ class PermissionsSetupActivity : Activity() {
                 Prefs.setAlertDayUnlockEnabled(this@PermissionsSetupActivity, checked)
             }
 
+            val timeChangeCb = AeroGlassUi.createGlassCheckBox(
+                this,
+                "Device date, time, or time zone is changed",
+                Prefs.isAlertTimeChangeEnabled(this),
+            ) { checked ->
+                Prefs.setAlertTimeChangeEnabled(this@PermissionsSetupActivity, checked)
+            }
+
             val dailyStatusCb = AeroGlassUi.createGlassCheckBox(
                 this,
                 "Once-a-day status check",
@@ -623,6 +638,59 @@ class PermissionsSetupActivity : Activity() {
             timeRow.addView(dailyTimeLabel)
             timeRow.addView(changeTimeBtn)
 
+            val weeklySummaryCb = AeroGlassUi.createGlassCheckBox(
+                this,
+                "Weekly screen-time summary (daily average & top 5 apps)",
+                Prefs.isWeeklySummaryEnabled(this),
+            ) { checked ->
+                Prefs.setWeeklySummaryEnabled(this@PermissionsSetupActivity, checked)
+                WeeklySummaryWorker.syncSchedule(this@PermissionsSetupActivity)
+                refreshStep4WeeklyUi()
+            }
+
+            val weeklyScheduleBlock = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(28f), dp(4f), 0, dp(4f))
+            }
+
+            val weeklyScheduleLabel = TextView(this).apply {
+                textSize = 14.5f
+                typeface = AeroGlassUi.minimalistFont(light = false)
+                setTextColor(AeroGlassUi.TEXT_SECONDARY)
+                setPadding(0, 0, 0, dp(6f))
+            }
+
+            val weeklyButtonsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val weeklyDayBtn = AeroGlassUi.createCompactGlassButton(
+                this,
+                "Change Day",
+                AeroGlassUi.GlassTone.LIQUID_CLEAR,
+            ) {
+                showStep4WeeklyDayPicker()
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8f)
+            }
+
+            val weeklyTimeBtn = AeroGlassUi.createCompactGlassButton(
+                this,
+                "Change Time",
+                AeroGlassUi.GlassTone.LIQUID_CLEAR,
+            ) {
+                showStep4WeeklyTimePicker()
+            }
+
+            step4WeeklyScheduleLabel = weeklyScheduleLabel
+            step4WeeklyDayBtn = weeklyDayBtn
+            step4WeeklyTimeBtn = weeklyTimeBtn
+            weeklyButtonsRow.addView(weeklyDayBtn)
+            weeklyButtonsRow.addView(weeklyTimeBtn)
+            weeklyScheduleBlock.addView(weeklyScheduleLabel)
+            weeklyScheduleBlock.addView(weeklyButtonsRow)
+
             togglesCard.addView(togglesHeader)
             togglesCard.addView(newAppCb)
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
@@ -630,8 +698,13 @@ class PermissionsSetupActivity : Activity() {
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
             togglesCard.addView(dayUnlockCb)
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
+            togglesCard.addView(timeChangeCb)
+            togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
             togglesCard.addView(dailyStatusCb)
             togglesCard.addView(timeRow)
+            togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
+            togglesCard.addView(weeklySummaryCb)
+            togglesCard.addView(weeklyScheduleBlock)
             column.addView(togglesCard)
         } else {
             column.addView(
@@ -662,6 +735,7 @@ class PermissionsSetupActivity : Activity() {
 
         setScrollContent(column)
         refreshStep4DailyTimeUi()
+        refreshStep4WeeklyUi()
         refreshStep4Ui()
     }
 
@@ -672,6 +746,21 @@ class PermissionsSetupActivity : Activity() {
         val minute = Prefs.getDailyStatusMinute(this)
         label.text = getString(R.string.daily_status_scheduled_time, formatTime(hour, minute))
         step4ChangeTimeBtn?.isEnabled = enabled
+    }
+
+    private fun refreshStep4WeeklyUi() {
+        val label = step4WeeklyScheduleLabel ?: return
+        val enabled = Prefs.isWeeklySummaryEnabled(this)
+        val day = DayOfWeek.of(Prefs.getWeeklySummaryDayOfWeek(this))
+        val hour = Prefs.getWeeklySummaryHour(this)
+        val minute = Prefs.getWeeklySummaryMinute(this)
+        label.text = getString(
+            R.string.weekly_summary_scheduled,
+            WeeklySummaryWorker.dayName(day),
+            formatTime(hour, minute),
+        )
+        step4WeeklyDayBtn?.isEnabled = enabled
+        step4WeeklyTimeBtn?.isEnabled = enabled
     }
 
     private fun showStep4TimePicker() {
@@ -690,6 +779,43 @@ class PermissionsSetupActivity : Activity() {
                 DailyStatusWorker.syncSchedule(this)
                 refreshStep4DailyTimeUi()
                 toast("Daily status time set to ${formatTime(selectedHour, selectedMinute)}")
+            },
+        )
+    }
+
+    private fun showStep4WeeklyDayPicker() {
+        val currentDay = Prefs.getWeeklySummaryDayOfWeek(this)
+        showManagedDialog(
+            AeroGlassUi.createGlassDayOfWeekDialog(
+                context = this,
+                title = "Weekly Summary Day",
+                selectedIsoDay = currentDay,
+            ) { selectedIsoDay ->
+                Prefs.setWeeklySummaryDayOfWeek(this, selectedIsoDay)
+                WeeklySummaryWorker.syncSchedule(this)
+                refreshStep4WeeklyUi()
+                val dayName = WeeklySummaryWorker.dayName(DayOfWeek.of(selectedIsoDay))
+                toast("Weekly summary day set to $dayName")
+            },
+        )
+    }
+
+    private fun showStep4WeeklyTimePicker() {
+        val hour = Prefs.getWeeklySummaryHour(this)
+        val minute = Prefs.getWeeklySummaryMinute(this)
+        val is24Hour = DateFormat.is24HourFormat(this)
+        showManagedDialog(
+            AeroGlassUi.createGlassTimePickerDialog(
+                context = this,
+                title = "Weekly Summary Time",
+                initialHour = hour,
+                initialMinute = minute,
+                is24Hour = is24Hour,
+            ) { selectedHour, selectedMinute ->
+                Prefs.setWeeklySummaryTime(this, selectedHour, selectedMinute)
+                WeeklySummaryWorker.syncSchedule(this)
+                refreshStep4WeeklyUi()
+                toast("Weekly summary time set to ${formatTime(selectedHour, selectedMinute)}")
             },
         )
     }
@@ -737,6 +863,7 @@ class PermissionsSetupActivity : Activity() {
         Prefs.setSmsPhoneNumber(this, normalized)
         WatcherMessages.syncConfig(this)
         DailyStatusWorker.syncSchedule(this)
+        WeeklySummaryWorker.syncSchedule(this)
         return true
     }
 

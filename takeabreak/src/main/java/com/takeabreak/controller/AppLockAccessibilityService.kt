@@ -48,6 +48,8 @@ class AppLockAccessibilityService : AccessibilityService() {
         private const val TICK_MS = 1_000L
         private const val POST_EVENT_PROBE_MS = 250L
         private const val CACHE_MS = 60_000L
+        private const val HISTORY_CHECKPOINT_MS = 5 * 60_000L
+        private const val MAX_SINGLE_ACCUM_MS = 30_000L
 
         /** Our own screen is open. Save usage immediately so the chart is not one visit behind. */
         const val ACTION_OUR_SCREEN_VISIBLE = "com.takeabreak.controller.OUR_SCREEN_VISIBLE"
@@ -103,11 +105,15 @@ class AppLockAccessibilityService : AccessibilityService() {
     private var cacheAt = 0L
     private var lastUsable = true
     private var lastLogged = ""
+    private var mediaPausedForTimeUp = false
+    private var lastHistoryCheckpointAt = 0L
+    private var tickCount = 0
 
     private val powerManager by lazy { getSystemService(POWER_SERVICE) as PowerManager }
     private val keyguardManager by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
     private val activityManager by lazy { getSystemService(ACTIVITY_SERVICE) as ActivityManager }
     private val inputMethodManager by lazy { getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager }
+    private val mediaPauser by lazy { MediaPauser(this) }
 
     private val overlay by lazy {
         BlockOverlay(
@@ -147,6 +153,15 @@ class AppLockAccessibilityService : AccessibilityService() {
                     val isOn = intent.getBooleanExtra("state", false)
                     if (!isOn) SmsAlerts.onAirplaneModeOff(this@AppLockAccessibilityService)
                 }
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+                -> {
+                    val reason = if (intent.action == Intent.ACTION_TIME_CHANGED) "service_time_set" else "service_tz_changed"
+                    TimeChangeMonitor.check(this@AppLockAccessibilityService, reason)
+                    DailyStatusWorker.syncSchedule(this@AppLockAccessibilityService)
+                    WeeklySummaryWorker.syncSchedule(this@AppLockAccessibilityService)
+                    enforce()
+                }
             }
         }
     }
@@ -168,6 +183,7 @@ class AppLockAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        TimeChangeMonitor.check(this, "service_connected")
         PeerLink.onAccessibilityConnected(this)
         PeerLink.check(this, "service")
         if (!receiverRegistered) {
@@ -176,6 +192,8 @@ class AppLockAccessibilityService : AccessibilityService() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
                 addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -231,6 +249,8 @@ class AppLockAccessibilityService : AccessibilityService() {
             receiverRegistered = false
         }
         closeAllUsage()
+        UsageHistoryStore.checkpointToday(this)
+        releaseMediaPause()
         overlay.hide()
         try {
             unregisterReceiver(localReceiver)
@@ -443,10 +463,19 @@ class AppLockAccessibilityService : AccessibilityService() {
 
     private fun onTick() {
         if (!checkUsable()) return
+        tickCount += 1
+        if ((tickCount % 10) == 0) {
+            TimeChangeMonitor.check(this, "tick")
+        }
         probeWindows()?.let { handleProbe(it, trusted = false) }
         enforce() // also adds up usage and checks time limits live across all visible apps
         // Save about once a second. The chart reads prefs, so a 5-second wait looked like lag.
         flushAllPendingUsage()
+        val now = SystemClock.elapsedRealtime()
+        if ((lastHistoryCheckpointAt == 0L) || ((now - lastHistoryCheckpointAt) >= HISTORY_CHECKPOINT_MS)) {
+            lastHistoryCheckpointAt = now
+            UsageHistoryStore.checkpointToday(this)
+        }
     }
 
     // ------------------------------------------------------------------ the one enforcement point
@@ -454,6 +483,7 @@ class AppLockAccessibilityService : AccessibilityService() {
     private fun enforce() {
         accumulate(SystemClock.elapsedRealtime())
         if (visiblePkgs.isEmpty()) {
+            releaseMediaPause()
             overlay.hide()
             return
         }
@@ -479,6 +509,7 @@ class AppLockAccessibilityService : AccessibilityService() {
                 Log.d(TAG, line)
                 Prefs.setDebugNote(this, line)
             }
+            releaseMediaPause()
             overlay.hide()
             return
         }
@@ -510,8 +541,22 @@ class AppLockAccessibilityService : AccessibilityService() {
 
         if (!overlay.show(chosenPkg, topDecision, isPinned())) {
             // Could not draw the block screen: fail closed by sending the user Home.
+            releaseMediaPause()
             performGlobalAction(GLOBAL_ACTION_HOME)
+        } else if (topDecision == Decision.TIME_UP) {
+            if (!mediaPausedForTimeUp) {
+                mediaPauser.pauseMedia()
+                mediaPausedForTimeUp = true
+            }
+        } else {
+            releaseMediaPause()
         }
+    }
+
+    private fun releaseMediaPause() {
+        if (!mediaPausedForTimeUp) return
+        mediaPausedForTimeUp = false
+        mediaPauser.releaseFocus()
     }
 
     // ------------------------------------------------------------------ button results from the overlay
@@ -550,8 +595,7 @@ class AppLockAccessibilityService : AccessibilityService() {
             Toast.makeText(this, "Extension already used today", Toast.LENGTH_SHORT).show()
             return
         }
-        Prefs.markExtensionUsed(this, pkg)
-        Prefs.setExtensionUntil(this, pkg, System.currentTimeMillis() + 5 * 60_000L)
+        Prefs.grantExtension(this, pkg)
         Toast.makeText(this, "5 more minutes granted", Toast.LENGTH_SHORT).show()
         enforce()
     }
@@ -563,20 +607,25 @@ class AppLockAccessibilityService : AccessibilityService() {
         Log.d(TAG, "endAllVisits visible=$visiblePkgs overlay=${overlay.isShowing}")
         handler.removeCallbacks(postEventProbe)
         closeAllUsage()
+        UsageHistoryStore.checkpointToday(this)
+        lastHistoryCheckpointAt = SystemClock.elapsedRealtime()
         visiblePkgs.clear()
         focusedPkg = null
         lastAccumAt = 0L
         pendingMs.clear()
         pinPassedPkgs.clear()
         lastProbeApps = null
+        releaseMediaPause()
         overlay.hide()
     }
 
     /** Adds the time since the last call to every visible app in [pendingMs], unless the block screen is up. */
     private fun accumulate(now: Long) {
         if (visiblePkgs.isNotEmpty() && lastAccumAt > 0L && !overlay.isShowing) {
-            val delta = now - lastAccumAt
-            if (delta > 0L) {
+            val rawDelta = now - lastAccumAt
+            if (rawDelta > 0L) {
+                // Guard against a delayed screen-off or process freeze dumping sleep time into usage.
+                val delta = if (rawDelta > MAX_SINGLE_ACCUM_MS) TICK_MS else rawDelta
                 for (pkg in visiblePkgs) {
                     pendingMs[pkg] = (pendingMs[pkg] ?: 0L) + delta
                 }
@@ -602,7 +651,9 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     private fun closeAllUsage() {
-        accumulate(SystemClock.elapsedRealtime())
+        if (isUsable()) {
+            accumulate(SystemClock.elapsedRealtime())
+        }
         flushAllPendingUsage()
     }
 
