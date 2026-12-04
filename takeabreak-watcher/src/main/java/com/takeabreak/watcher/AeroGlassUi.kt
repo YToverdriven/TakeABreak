@@ -20,11 +20,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -308,10 +310,17 @@ object AeroGlassUi {
         onClick: () -> Unit,
     ): Button = createCompactGlassButton(
         context = context,
-        label = if (label == "Back") "\u2190  Back" else label,
+        label = label,
         tone = GlassTone.LIQUID_FROST,
         onClick = onClick,
     ).apply {
+        includeFontPadding = false
+        if (label == "Back") {
+            val arrow = BackArrowDrawable(context)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(arrow, null, null, null)
+            compoundDrawablePadding = dp(context, 7f)
+            setPadding(dp(context, 14f), dp(context, 7f), dp(context, 18f), dp(context, 11f))
+        }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -571,23 +580,38 @@ object AeroGlassUi {
             )
         }
 
-        dialog = AlertDialog.Builder(context)
-            .setView(wrapper)
-            .setCancelable(cancelable)
-            .create()
-        dialog.setCanceledOnTouchOutside(cancelable)
-        dialog.setOnShowListener {
-            dialog.window?.let { win ->
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setPadding(0, 0, 0, 0)
-                win.setDimAmount(0.30f)
-                val dm = context.resources.displayMetrics
-                val maxW = dp(context, maxWidthDp)
-                val margin = dp(context, 28f)
-                val targetW = min(dm.widthPixels - margin, maxW).coerceAtLeast(dp(context, 260f))
-                win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+        val dm = context.resources.displayMetrics
+        val maxW = dp(context, maxWidthDp)
+        val margin = dp(context, 28f)
+        val targetW = min(dm.widthPixels - margin, maxW).coerceAtLeast(dp(context, 260f))
+
+        dialog = object : AlertDialog(context) {
+            override fun onCreate(savedInstanceState: Bundle?) {
+                requestWindowFeature(Window.FEATURE_NO_TITLE)
+                super.onCreate(savedInstanceState)
+                setContentView(
+                    wrapper,
+                    ViewGroup.LayoutParams(
+                        targetW,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                window?.let { win ->
+                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                    win.decorView.setPadding(0, 0, 0, 0)
+                    win.setGravity(Gravity.CENTER)
+                    win.setDimAmount(0.30f)
+                    win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.clearFlags(
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+                    )
+                    win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+                }
             }
         }
+        dialog.setCancelable(cancelable)
+        dialog.setCanceledOnTouchOutside(cancelable)
         return dialog
     }
 
@@ -1071,6 +1095,52 @@ object AeroGlassUi {
 
         override fun setColorFilter(colorFilter: ColorFilter?) {
             fillPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class BackArrowDrawable(context: Context) : Drawable() {
+        private val sizePx = dp(context, 20f)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpF(context, 1.85f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = TEXT_BLACK
+        }
+        private val path = Path()
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if ((w <= 0f) || (h <= 0f)) return
+            val cy = b.exactCenterY()
+            val leftX = b.left + (w * 0.16f)
+            val rightX = b.left + (w * 0.84f)
+            val headW = w * 0.30f
+            val headH = h * 0.28f
+
+            path.reset()
+            path.moveTo(rightX, cy)
+            path.lineTo(leftX, cy)
+            path.moveTo(leftX + headW, cy - headH)
+            path.lineTo(leftX, cy)
+            path.lineTo(leftX + headW, cy + headH)
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
         }
 
         @Deprecated("Deprecated in Java")

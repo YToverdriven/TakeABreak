@@ -20,5 +20,8 @@
     <string name="setup_title">Setup &amp; Permissions</string>
     <string name="restricted_settings_help_button">Restricted Settings Help &amp; Apps Settings</string>
     <string name="main_accessibility_off_note">Accessibility Service is off — open Setup &amp; Permissions to enable it.</string>
-    <string name="main_phone_not_set_note">No alert phone number is set up yet. Open Text Message Alerts (PIN required) to set up or change the phone number.</string>
+    <string name="main_phone_not_set_note">No alert phone number is set up yet. Open PIN Settings → Text Message Alerts (PIN required) to verify and save a phone number.</string>
+    <string name="pin_settings_title">PIN Settings</string>
+    <string name="daily_status_help_title">Once-a-day Status Check</string>
+    <string name="daily_status_help_body">Sends one brief check-in SMS each day at your chosen time so your accountability partner knows protection is still active.\n\nEach message reports:\n• Accessibility Service (ON or OFF)\n• Take a Break Watcher status\n• How many apps are PIN-locked\n• How many apps have daily time limits\n\nExample:\n\"Take a Break daily status: Accessibility ON, Watcher ok, 3 locked, 2 limited.\"\n\nIf the daily check-in ever stops arriving, your partner knows to check in.</string>
 </resources>

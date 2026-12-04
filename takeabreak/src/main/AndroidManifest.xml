@@ -12,6 +12,7 @@
 
     <uses-permission android:name="com.takeabreak.permission.POST_MESSAGE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <!-- Needed to list all installed apps for locking/limits and discover system camera/dialer packages. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -107,6 +108,15 @@
         <receiver
             android:name=".SmsSentReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".SmsVerificationReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

@@ -228,7 +228,7 @@ class DebugPanel(
         }
         val number = SmsAlerts.getPhoneNumber(activity)
         if (!SmsAlerts.isValidPhoneNumber(number)) {
-            toast("No phone number set yet. Configure it in Take a Break -> Text Message Alerts.")
+            toast("No phone number set yet. Configure it in Take a Break -> PIN Settings -> Text Message Alerts.")
             return
         }
         if (!PermissionsSetupActivity.hasSmsPermission(activity)) {
@@ -274,7 +274,7 @@ class DebugPanel(
         smsHint.text = if (SmsAlerts.isValidPhoneNumber(number)) {
             "Sends to $number (synced from Take a Break)$permNote$queueNote"
         } else {
-            "No phone number configured yet. Set it in Take a Break -> Text Message Alerts.$permNote"
+            "No phone number configured yet. Set it in Take a Break -> PIN Settings -> Text Message Alerts.$permNote"
         }
     }
 

@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -19,6 +20,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 class MainActivity : Activity() {
     private var pinDialog: AlertDialog? = null
     private var uiBuilt = false
+    private var pinSettingsExpanded = false
 
     private lateinit var lockedCountView: TextView
     private lateinit var limitsCountView: TextView
@@ -27,6 +29,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pinSettingsExpanded = savedInstanceState.getBoolean(STATE_PIN_SETTINGS_EXPANDED, false)
+        }
         PeerLink.check(this, "opened")
 
         if (!Prefs.isSetupComplete(this)) {
@@ -45,6 +50,11 @@ class MainActivity : Activity() {
 
         configureSystemBars()
         buildMainUi()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_PIN_SETTINGS_EXPANDED, pinSettingsExpanded)
     }
 
     override fun onResume() {
@@ -221,17 +231,20 @@ class MainActivity : Activity() {
             },
         )
 
-        // Thin divider separating open pages from PIN-protected & settings controls
-        buttonColumn.addView(
-            AeroGlassUi.createDivider(this, verticalMarginDp = 10f).apply {
-                (layoutParams as LinearLayout.LayoutParams).apply {
-                    marginStart = dp(12f)
-                    marginEnd = dp(12f)
-                }
-            },
-        )
+        // Collapsible "PIN Settings" menu grouping all PIN-gated screens
+        val pinSettingsContent = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(2f)
+                bottomMargin = dp(8f)
+            }
+            visibility = if (pinSettingsExpanded) View.VISIBLE else View.GONE
+        }
 
-        buttonColumn.addView(
+        pinSettingsContent.addView(
             AeroGlassUi.createGlassButton(
                 this,
                 "App Usage Limits (PIN)",
@@ -243,7 +256,7 @@ class MainActivity : Activity() {
             },
         )
 
-        buttonColumn.addView(
+        pinSettingsContent.addView(
             AeroGlassUi.createGlassButton(
                 this,
                 "Select Apps to Lock (PIN)",
@@ -255,7 +268,7 @@ class MainActivity : Activity() {
             },
         )
 
-        buttonColumn.addView(
+        pinSettingsContent.addView(
             AeroGlassUi.createGlassButton(
                 this,
                 "Text Message Alerts (PIN)",
@@ -267,7 +280,7 @@ class MainActivity : Activity() {
             },
         )
 
-        buttonColumn.addView(
+        pinSettingsContent.addView(
             AeroGlassUi.createGlassButton(
                 this,
                 "Change PIN",
@@ -279,6 +292,25 @@ class MainActivity : Activity() {
             },
         )
 
+        DebugMenu.addButton(this, pinSettingsContent, ::requirePinThen)
+
+        lateinit var pinSettingsChevron: AeroGlassUi.ChevronDrawable
+        val (pinSettingsToggleBtn, chevron) = AeroGlassUi.createCollapsibleHeaderButton(
+            context = this,
+            label = getString(R.string.pin_settings_title),
+            expanded = pinSettingsExpanded,
+            tone = AeroGlassUi.GlassTone.LIQUID_CLEAR,
+        ) {
+            pinSettingsExpanded = !pinSettingsExpanded
+            TransitionManager.beginDelayedTransition(buttonColumn)
+            pinSettingsContent.visibility = if (pinSettingsExpanded) View.VISIBLE else View.GONE
+            pinSettingsChevron.expanded = pinSettingsExpanded
+        }
+        pinSettingsChevron = chevron
+
+        buttonColumn.addView(pinSettingsToggleBtn)
+        buttonColumn.addView(pinSettingsContent)
+
         buttonColumn.addView(
             AeroGlassUi.createGlassButton(
                 this,
@@ -288,8 +320,6 @@ class MainActivity : Activity() {
                 startActivity(Intent(this@MainActivity, PermissionsSetupActivity::class.java))
             },
         )
-
-        DebugMenu.addButton(this, buttonColumn, ::requirePinThen)
 
         content.addView(title)
         content.addView(windowGraphic)
@@ -411,8 +441,12 @@ class MainActivity : Activity() {
 
     private fun appVersion(): String = try {
         @Suppress("DEPRECATION")
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.1"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.2"
     } catch (_: Exception) {
-        "1.0.1"
+        "1.0.2"
+    }
+
+    companion object {
+        private const val STATE_PIN_SETTINGS_EXPANDED = "pin_settings_expanded"
     }
 }

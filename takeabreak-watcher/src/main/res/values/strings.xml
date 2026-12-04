@@ -6,5 +6,5 @@
     <string name="watcher_status_summary">Take a Break Watcher - v%1$s\nMonitoring Take a Break for uninstall, disable, force-stop, storage reset, or accessibility off.</string>
     <string name="watcher_setup_title">Watcher Setup &amp; Permissions</string>
     <string name="watcher_sms_off_note">SMS permission is not granted yet — open Setup &amp; Permissions to enable it.</string>
-    <string name="watcher_phone_not_set_note">No alert phone number is set up yet. Open Take a Break → Text Message Alerts (PIN required) to set up or change the phone number.</string>
+    <string name="watcher_phone_not_set_note">No alert phone number is set up yet. Open Take a Break → PIN Settings → Text Message Alerts (PIN required) to verify and save a phone number.</string>
 </resources>

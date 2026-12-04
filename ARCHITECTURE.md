@@ -1,6 +1,6 @@
 # Take a Break — Technical Architecture
 
-**Version 1.0.1**
+**Version 1.0.2**
 
 This document explains how **Take a Break** and **Take a Break Watcher** work internally, including blocking mechanics, cross-app security, tamper detection, SMS delivery guarantees, setup state machines, and build/signing structure.
 
@@ -82,24 +82,25 @@ Foreground time is accumulated only while an app is visible and `BlockOverlay` i
 
 ### Controller Wizard (`takeabreak/.../PermissionsSetupActivity.kt`)
 
-First-time setup (`EXTRA_FIRST_SETUP = true`) runs an 8-screen state machine that allows orientation changes (`onSaveInstanceState` preserves step, drafts, and selections) and persists progress (`setup_in_progress`, `setup_step`):
+First-time setup (`EXTRA_FIRST_SETUP = true`) runs a 9-screen state machine that allows orientation changes (`onSaveInstanceState` preserves step, drafts, and selections) and persists progress (`setup_in_progress`, `setup_step`):
 
 1. **Welcome** → begins setup.
 2. **Enable Accessibility Service** → disables its button and reveals **Next** if already enabled; otherwise shows an explanation dialog before opening `Settings.ACTION_ACCESSIBILITY_SETTINGS`. On return (`onResume`), skips straight to Screen 4 if enabled or routes to Screen 3 if not.
 3. **Restricted Settings** → explains Android 13+ / GrapheneOS behavior and opens `Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS` (falling back to `ACTION_APPLICATION_SETTINGS` → `ACTION_SETTINGS`) rather than `ACTION_APPLICATION_DETAILS_SETTINGS`, because Android hides the `⋮ → Allow restricted settings` option when App Info is launched directly. **Next** unlocks once Accessibility is enabled.
-4. **SMS Permission & Alert Configuration** → requests `SEND_SMS` (with a Restricted Settings fallback if denied). During first-time setup, allows optional phone number entry (country code spinner + automatic dash formatting), all SMS event toggles (including time/timezone manipulation and weekly summary), and schedule pickers for daily status and weekly summary. **Next** unlocks once `SEND_SMS` is granted (phone number remains optional; if omitted, both apps show a home-screen reminder that a PIN is required to set it later).
+4. **SMS Permission & Alert Configuration** → requests `SEND_SMS` and `RECEIVE_SMS` (with a Restricted Settings fallback if denied). During first-time setup, allows optional phone number entry (country code spinner + automatic dash formatting) with warm invite + 6-digit code verification (manual entry or automatic verification via incoming SMS reply), all SMS event toggles (including a `(?)` explanation next to Once-a-day status check), and schedule pickers for daily status and weekly summary. **Next** unlocks once `SEND_SMS` is granted (phone number remains optional; unverified numbers are never saved).
 5. **Mandatory Watcher Check** → probes Watcher via `PeerLink.probeWatcherSetup` (`ACTION_PING`, `reason = "setup_check"`).
    - If Watcher replies with `ACTION_PONG` (`EXTRA_SETUP_COMPLETE = true`) on initial arrival, displays the **"Watcher Is Already Set Up"** bypass screen.
    - If Watcher is missing or disabled, displays an install/enable notice and keeps **Continue** disabled.
    - If Watcher is installed but not finished, offers **Continue Setup on Watcher App** (launches Watcher's launcher Intent) and re-probes on every `onResume` until `EXTRA_SETUP_COMPLETE = true` arrives.
 6. **Set a PIN** → 4+ digit PIN entry with confirmation.
 7. **Set Up App Blocking** → controllable app checklist; button switches dynamically between **Skip** and **Save**.
-8. **Set Up Time Limits** → **Back** button to Screen 7, per-app daily limit picker, **Skip**/**Save** button, and a confirmation warning if neither locked apps nor limits were configured. Completing Step 8 sets `setup_complete = true`.
+8. **Set Up Time Limits** → **Back** button to Screen 7, per-app daily limit picker, **Skip**/**Save** button, and a confirmation warning if neither locked apps nor limits were configured.
+9. **All Done / Setup Review** → summarizes Accessibility, Watcher, PIN, verified alert phone number, locked apps, and daily limits, explains what happens next (including **Time Spent on Apps** and the home screen's collapsible **PIN Settings** menu), and sets `setup_complete = true` on **Go to Home Screen**.
 
 **Edge cases handled:**
 - **Existing upgrades:** If `isPinSet` is true and `isSetupInProgress` is false, `MainActivity` marks `setup_complete = true` and skips the wizard.
-- **Interrupted first setup:** If closed after Screen 6 saved a PIN, reopening resumes at Screen 7/8 without prompting for the PIN or allowing the PIN to be overwritten.
-- **Post-setup revisits:** Tapping **Setup & Permissions** on the home screen launches with `EXTRA_FIRST_SETUP = false`, walking through **Screens 2–5 only** and locking phone number / SMS toggle edits behind the PIN-gated **Text Message Alerts** screen.
+- **Interrupted first setup:** If closed after Screen 6 saved a PIN, reopening resumes at Screen 7, 8, or 9 without prompting for the PIN or allowing the PIN to be overwritten.
+- **Post-setup revisits:** Tapping **Setup & Permissions** on the home screen launches with `EXTRA_FIRST_SETUP = false`, walking through **Screens 2–5 only** and locking phone number / SMS toggle edits behind **PIN Settings → Text Message Alerts**.
 
 ### Watcher Wizard (`takeabreak-watcher/.../PermissionsSetupActivity.kt`)
 
@@ -127,9 +128,17 @@ Both apps run symmetric monitoring modules ([controller PeerLink](takeabreak/src
 
 ## 6. SMS Alerts, Config Sync & Durable Retry Queue
 
+### Phone Number Verification (`SmsVerification`, `SmsVerificationReceiver`)
+
+To prevent unauthorized messages or accidental spam to random numbers, entering a new alert phone number (during first-time setup or in [SmsAlertsActivity](takeabreak/src/main/java/com/takeabreak/controller/SmsAlertsActivity.kt)) never saves or syncs the number immediately:
+
+- Sends a warm, welcoming invite SMS via `SmsAlerts.sendDirectSms` containing a `SecureRandom` 6-digit code (valid for 15 minutes, max 5 wrong manual guesses).
+- The recipient can either share the code to enter manually or reply directly to the invite text with the code; [SmsVerificationReceiver](takeabreak/src/main/java/com/takeabreak/controller/SmsVerificationReceiver.kt) (`BROADCAST_SMS`-guarded) listens only while a verification challenge is active, matches the sender and code, and automatically verifies, saves, and syncs the number to Watcher.
+- Anti-spam invite limits: minimum 60-second spacing between invites and at most **3 invite sends** before a **6-hour cooldown** (persisted across restarts and unaffected by cancelling pending verification).
+
 ### Configuration Sync
 
-When the alert phone number or tamper-alert toggle changes in Take a Break (during setup or in [SmsAlertsActivity](takeabreak/src/main/java/com/takeabreak/controller/SmsAlertsActivity.kt)), [WatcherMessages.syncConfig](takeabreak/src/main/java/com/takeabreak/controller/WatcherMessages.kt) broadcasts `com.takeabreak.watcher.SYNC_CONFIG` to Watcher's [AlertMessageReceiver](takeabreak-watcher/src/main/java/com/takeabreak/watcher/AlertMessageReceiver.kt). Clearing the phone number disables SMS alerts and purges both apps' retry queues.
+When a verified alert phone number or tamper-alert toggle changes in Take a Break (during setup or in [SmsAlertsActivity](takeabreak/src/main/java/com/takeabreak/controller/SmsAlertsActivity.kt)), [WatcherMessages.syncConfig](takeabreak/src/main/java/com/takeabreak/controller/WatcherMessages.kt) broadcasts `com.takeabreak.watcher.SYNC_CONFIG` to Watcher's [AlertMessageReceiver](takeabreak-watcher/src/main/java/com/takeabreak/watcher/AlertMessageReceiver.kt). Clearing the phone number disables SMS alerts and purges both apps' retry queues.
 
 ### Alert Triggers
 
@@ -164,7 +173,8 @@ Neither app requests `android.permission.INTERNET` or `android.permission.ACCESS
 
 **Take a Break (`:takeabreak`)**
 - `BIND_ACCESSIBILITY_SERVICE` — visible package detection, foreground timing, and `TYPE_ACCESSIBILITY_OVERLAY`.
-- `SEND_SMS` — direct SIM alert texts (user-initiated optional phone number).
+- `SEND_SMS` — direct SIM alert texts and verification invites (user-initiated optional phone number).
+- `RECEIVE_SMS` — automatic phone-number verification when an invited partner replies with the 6-digit code; ignored whenever no verification is pending, and message content is never logged or persisted.
 - `QUERY_ALL_PACKAGES` — populates controllable app lists, detects system cameras/dialers, and inspects Watcher package state.
 - `RECEIVE_BOOT_COMPLETED` — runs post-boot peer/accessibility check and ensures WorkManager schedules.
 - `com.takeabreak.permission.POST_MESSAGE` (signature) — authenticated controller ↔ watcher IPC.

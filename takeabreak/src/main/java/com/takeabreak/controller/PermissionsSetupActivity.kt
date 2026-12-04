@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.format.DateFormat
@@ -31,15 +32,16 @@ import java.util.Calendar
 /**
  * Guided setup wizard for Take a Break.
  *
- * First-time setup ([EXTRA_FIRST_SETUP] = true) walks through Screens 1–8:
+ * First-time setup ([EXTRA_FIRST_SETUP] = true) walks through Screens 1–9:
  *   1. Welcome
  *   2. Enable Accessibility Service
  *   3. Enable Restricted Settings (shown if Accessibility was not enabled on return from Screen 2)
- *   4. Enable SMS Permission & optional alert phone number
+ *   4. Enable SMS Permission & optional verified alert phone number
  *   5. Check / Set Up Take a Break Watcher (mandatory; bypasses to "already set up" if ready)
  *   6. Set a PIN
  *   7. Set Up App Blocking
  *   8. Set Up Time Limits
+ *   9. All Done / Setup Review
  *
  * Post-setup revisits from the home screen ([EXTRA_FIRST_SETUP] = false) walk through
  * Screens 2–5 only and disallow changing the alert phone number without the PIN.
@@ -72,6 +74,7 @@ class PermissionsSetupActivity : Activity() {
     private var activeDialog: Dialog? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watcherProbeTimeoutRunnable: Runnable? = null
+    private var smsCooldownTicker: Runnable? = null
 
     // View references updated dynamically
     private var step2AccBtn: Button? = null
@@ -82,6 +85,13 @@ class PermissionsSetupActivity : Activity() {
     private var step4RestrictedBtn: Button? = null
     private var step4NextBtn: Button? = null
     private var step4PhoneInput: EditText? = null
+    private var step4VerifiedStatus: TextView? = null
+    private var step4SendInviteBtn: Button? = null
+    private var step4PendingPanel: LinearLayout? = null
+    private var step4PendingInfo: TextView? = null
+    private var step4CodeInput: EditText? = null
+    private var step4ResendBtn: Button? = null
+    private var step4CooldownText: TextView? = null
     private var step4DailyTimeLabel: TextView? = null
     private var step4ChangeTimeBtn: Button? = null
     private var step4WeeklyScheduleLabel: TextView? = null
@@ -98,6 +108,21 @@ class PermissionsSetupActivity : Activity() {
             if (currentStep != STEP_WATCHER) return
             val setupComplete = intent?.getBooleanExtra(PeerLink.EXTRA_SETUP_COMPLETE, false) == true
             handleWatcherProbeResult(setupComplete)
+        }
+    }
+
+    private val smsVerificationReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (currentStep != STEP_SMS) return
+            val verified = intent?.getStringExtra(SmsVerification.EXTRA_VERIFIED_NUMBER)
+            val auto = intent?.getBooleanExtra(SmsVerification.EXTRA_AUTO_VERIFIED, false) == true
+            if (!verified.isNullOrEmpty()) {
+                step4CodeInput?.setText("")
+                if (auto) {
+                    toast("Phone number $verified verified automatically via SMS reply!")
+                }
+            }
+            refreshStep4Ui()
         }
     }
 
@@ -141,12 +166,23 @@ class PermissionsSetupActivity : Activity() {
             IntentFilter(PeerLink.ACTION_WATCHER_SETUP_UPDATED),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this,
+            smsVerificationReceiver,
+            IntentFilter(SmsVerification.ACTION_VERIFICATION_UPDATED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun onStop() {
         cancelWatcherProbeTimeout()
+        stopSmsCooldownTicker()
         try {
             unregisterReceiver(watcherSetupReceiver)
+        } catch (_: Exception) {
+        }
+        try {
+            unregisterReceiver(smsVerificationReceiver)
         } catch (_: Exception) {
         }
         if (!isChangingConfigurations) {
@@ -157,6 +193,7 @@ class PermissionsSetupActivity : Activity() {
 
     override fun onDestroy() {
         cancelWatcherProbeTimeout()
+        stopSmsCooldownTicker()
         dismissActiveDialog()
         super.onDestroy()
     }
@@ -201,11 +238,16 @@ class PermissionsSetupActivity : Activity() {
             STEP_SMS -> refreshStep4Ui()
             STEP_WATCHER -> startWatcherCheck()
             STEP_TIME_LIMITS -> refreshStep8List()
+            STEP_COMPLETE -> renderStep9Complete()
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (currentStep == STEP_COMPLETE) {
+            goToStep(STEP_TIME_LIMITS)
+            return
+        }
         if (currentStep == STEP_TIME_LIMITS) {
             goToStep(STEP_APP_BLOCKING)
             return
@@ -222,8 +264,14 @@ class PermissionsSetupActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != SMS_REQUEST) return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            toast("SMS permission granted")
+        if (hasSmsPermission()) {
+            toast(
+                if (SmsVerification.hasReceiveSmsPermission(this)) {
+                    "SMS permissions granted"
+                } else {
+                    "Send SMS granted (manual code verification available)"
+                },
+            )
             SmsAlerts.processQueue(this)
         } else {
             smsDeniedOnce = true
@@ -238,7 +286,11 @@ class PermissionsSetupActivity : Activity() {
         if (!isFirstSetup) return STEP_ACCESSIBILITY
         if (Prefs.isPinSet(this) && Prefs.isSetupInProgress(this)) {
             val saved = Prefs.getSetupStep(this)
-            return if (saved == STEP_TIME_LIMITS) STEP_TIME_LIMITS else STEP_APP_BLOCKING
+            return when (saved) {
+                STEP_COMPLETE -> STEP_COMPLETE
+                STEP_TIME_LIMITS -> STEP_TIME_LIMITS
+                else -> STEP_APP_BLOCKING
+            }
         }
         if (Prefs.isSetupInProgress(this)) {
             val saved = Prefs.getSetupStep(this)
@@ -274,6 +326,7 @@ class PermissionsSetupActivity : Activity() {
     private fun goToStep(step: Int) {
         captureDraftInputs()
         cancelWatcherProbeTimeout()
+        stopSmsCooldownTicker()
         if (step == STEP_WATCHER && currentStep != STEP_WATCHER) {
             watcherProbePending = false
             watcherInitialProbeDone = false
@@ -299,6 +352,13 @@ class PermissionsSetupActivity : Activity() {
         step4RestrictedBtn = null
         step4NextBtn = null
         step4PhoneInput = null
+        step4VerifiedStatus = null
+        step4SendInviteBtn = null
+        step4PendingPanel = null
+        step4PendingInfo = null
+        step4CodeInput = null
+        step4ResendBtn = null
+        step4CooldownText = null
         step4DailyTimeLabel = null
         step4ChangeTimeBtn = null
         step4WeeklyScheduleLabel = null
@@ -322,6 +382,7 @@ class PermissionsSetupActivity : Activity() {
             STEP_PIN -> renderStep6Pin()
             STEP_APP_BLOCKING -> renderStep7AppBlocking()
             STEP_TIME_LIMITS -> renderStep8TimeLimits()
+            STEP_COMPLETE -> renderStep9Complete()
         }
     }
 
@@ -477,11 +538,11 @@ class PermissionsSetupActivity : Activity() {
         }
         column.addView(headingView("Set Up Text Message Alerts"))
         column.addView(
-            infoCard("SMS permission may also require restricted settings to be enabled."),
+            infoCard("SMS permissions allow Take a Break to send alerts and automatically verify replies. Restricted settings may need to be enabled first."),
         )
 
-        val smsBtn = primaryButton("Grant SMS Permission") {
-            requestPermissions(arrayOf(Manifest.permission.SEND_SMS), SMS_REQUEST)
+        val smsBtn = primaryButton("Grant SMS Permissions") {
+            requestStep4SmsPermissions()
         }
         val restrictedBtn = primaryButton("Restricted Settings", AeroGlassUi.GlassTone.LIQUID_FROST) {
             showRestrictedSettingsDialog(forSms = true)
@@ -504,6 +565,10 @@ class PermissionsSetupActivity : Activity() {
             }
 
             val phoneLabel = AeroGlassUi.createSectionTitle(this, "Enter Phone Number (Optional)")
+            val verifiedStatus = AeroGlassUi.createCaptionText(this, "").apply {
+                setPadding(0, 0, 0, dp(6f))
+            }
+            step4VerifiedStatus = verifiedStatus
 
             val phoneRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -552,10 +617,100 @@ class PermissionsSetupActivity : Activity() {
             }
             step4PhoneInput = phoneInput
 
+            val sendInviteBtn = primaryButton(
+                "Send Verification Invite",
+                AeroGlassUi.GlassTone.LIQUID_CLEAR,
+            ) {
+                sendStep4VerificationInvite()
+            }
+            step4SendInviteBtn = sendInviteBtn
+
+            // Inline Pending Verification Panel
+            val pendingPanel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(0, dp(4f), 0, dp(4f))
+            }
+            pendingPanel.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 6f))
+            pendingPanel.addView(AeroGlassUi.createSectionTitle(this, "Verify phone number"))
+
+            val pendingInfo = AeroGlassUi.createCaptionText(this, "").apply {
+                setPadding(0, 0, 0, dp(8f))
+            }
+            val codeInput = AeroGlassUi.createGlassInput(
+                this,
+                "Enter 6-digit code",
+                InputType.TYPE_CLASS_NUMBER,
+            ).apply {
+                filters = arrayOf(InputFilter.LengthFilter(8))
+            }
+            val verifyBtn = primaryButton("Verify Code", AeroGlassUi.GlassTone.LIQUID_SKY) {
+                verifyStep4Code()
+            }
+            val pendingActionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(4f)
+                    bottomMargin = dp(4f)
+                }
+            }
+            val resendBtn = AeroGlassUi.createCompactGlassButton(
+                this,
+                "Resend Invite",
+                AeroGlassUi.GlassTone.LIQUID_CLEAR,
+            ) {
+                val pending = SmsVerification.getPending(this) ?: return@createCompactGlassButton
+                triggerStep4InviteSend(pending.phoneNumber)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6f)
+                }
+            }
+            val cancelBtn = AeroGlassUi.createCompactGlassButton(
+                this,
+                "Cancel",
+                AeroGlassUi.GlassTone.LIQUID_FROST,
+            ) {
+                SmsVerification.cancelPending(this)
+                codeInput.setText("")
+                toast("Pending verification cancelled")
+                refreshStep4Ui()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(6f)
+                }
+            }
+            pendingActionRow.addView(resendBtn)
+            pendingActionRow.addView(cancelBtn)
+
+            pendingPanel.addView(pendingInfo)
+            pendingPanel.addView(codeInput)
+            pendingPanel.addView(verifyBtn)
+            pendingPanel.addView(pendingActionRow)
+
+            val cooldownText = AeroGlassUi.createCaptionText(this, "").apply {
+                setPadding(dp(2f), dp(4f), dp(2f), dp(4f))
+                visibility = View.GONE
+            }
+
+            step4PendingPanel = pendingPanel
+            step4PendingInfo = pendingInfo
+            step4CodeInput = codeInput
+            step4ResendBtn = resendBtn
+            step4CooldownText = cooldownText
+
             phoneRow.addView(countrySpinner)
             phoneRow.addView(phoneInput)
             phoneCard.addView(phoneLabel)
+            phoneCard.addView(verifiedStatus)
             phoneCard.addView(phoneRow)
+            phoneCard.addView(sendInviteBtn)
+            phoneCard.addView(pendingPanel)
+            phoneCard.addView(cooldownText)
             column.addView(phoneCard)
 
             val togglesCard = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
@@ -602,6 +757,11 @@ class PermissionsSetupActivity : Activity() {
                 Prefs.setAlertTimeChangeEnabled(this@PermissionsSetupActivity, checked)
             }
 
+            val dailyStatusRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
             val dailyStatusCb = AeroGlassUi.createGlassCheckBox(
                 this,
                 "Once-a-day status check",
@@ -610,7 +770,19 @@ class PermissionsSetupActivity : Activity() {
                 Prefs.setDailyStatusEnabled(this@PermissionsSetupActivity, checked)
                 DailyStatusWorker.syncSchedule(this@PermissionsSetupActivity)
                 refreshStep4DailyTimeUi()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+
+            val dailyStatusHelpBtn = AeroGlassUi.createHelpIconButton(
+                this,
+                "About once-a-day status check",
+            ) {
+                showDailyStatusHelpDialog()
+            }
+
+            dailyStatusRow.addView(dailyStatusCb)
+            dailyStatusRow.addView(dailyStatusHelpBtn)
 
             val timeRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -700,7 +872,7 @@ class PermissionsSetupActivity : Activity() {
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
             togglesCard.addView(timeChangeCb)
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
-            togglesCard.addView(dailyStatusCb)
+            togglesCard.addView(dailyStatusRow)
             togglesCard.addView(timeRow)
             togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
             togglesCard.addView(weeklySummaryCb)
@@ -710,7 +882,7 @@ class PermissionsSetupActivity : Activity() {
             column.addView(
                 AeroGlassUi.createGlassNotice(
                     this,
-                    "Alert phone number and SMS alert settings require your PIN. Open Text Message Alerts from the home screen to make changes.",
+                    "Alert phone number and SMS alert settings require your PIN. Open PIN Settings → Text Message Alerts from the home screen to make changes.",
                     isWarning = false,
                 ).apply {
                     layoutParams = LinearLayout.LayoutParams(
@@ -725,10 +897,7 @@ class PermissionsSetupActivity : Activity() {
         }
 
         val nextBtn = primaryButton("Next", AeroGlassUi.GlassTone.LIQUID_SKY) {
-            if (isFirstSetup && !saveOptionalPhoneNumber()) {
-                return@primaryButton
-            }
-            goToStep(STEP_WATCHER)
+            handleStep4Next()
         }
         step4NextBtn = nextBtn
         column.addView(nextBtn)
@@ -737,6 +906,31 @@ class PermissionsSetupActivity : Activity() {
         refreshStep4DailyTimeUi()
         refreshStep4WeeklyUi()
         refreshStep4Ui()
+    }
+
+    private fun requestStep4SmsPermissions() {
+        val missing = buildList {
+            if (!SmsVerification.hasSendSmsPermission(this@PermissionsSetupActivity)) {
+                add(Manifest.permission.SEND_SMS)
+            }
+            if (!SmsVerification.hasReceiveSmsPermission(this@PermissionsSetupActivity)) {
+                add(Manifest.permission.RECEIVE_SMS)
+            }
+        }
+        if (missing.isEmpty()) return
+        requestPermissions(missing.toTypedArray(), SMS_REQUEST)
+    }
+
+    private fun showDailyStatusHelpDialog() {
+        showManagedDialog(
+            AeroGlassUi.createGlassDialog(
+                context = this,
+                title = getString(R.string.daily_status_help_title),
+                message = getString(R.string.daily_status_help_body),
+                positiveText = "Got It",
+                onPositive = { it.dismiss() },
+            ),
+        )
     }
 
     private fun refreshStep4DailyTimeUi() {
@@ -829,22 +1023,87 @@ class PermissionsSetupActivity : Activity() {
     }
 
     private fun refreshStep4Ui() {
-        val granted = hasSmsPermission()
+        val hasSend = hasSmsPermission()
+        val hasReceive = SmsVerification.hasReceiveSmsPermission(this)
         step4SmsBtn?.apply {
-            isEnabled = !granted
-            text = if (granted) "SMS Permission Granted" else "Grant SMS Permission"
+            isEnabled = !(hasSend && hasReceive)
+            text = when {
+                hasSend && hasReceive -> "SMS Permissions Granted"
+                hasSend -> "Enable Auto-Verify SMS Replies"
+                else -> "Grant SMS Permissions"
+            }
         }
-        step4RestrictedBtn?.visibility = if (!granted && smsDeniedOnce) View.VISIBLE else View.GONE
-        step4NextBtn?.isEnabled = granted
+        step4RestrictedBtn?.visibility = if (!hasSend && smsDeniedOnce) View.VISIBLE else View.GONE
+        step4NextBtn?.isEnabled = hasSend
+
+        if (!isFirstSetup) return
+
+        val savedNumber = Prefs.getSmsPhoneNumber(this)
+        val hasVerified = Prefs.isValidPhoneNumber(savedNumber)
+        val pending = SmsVerification.getPending(this)
+        val rateLimit = SmsVerification.getSendRateLimit(this)
+
+        step4VerifiedStatus?.apply {
+            text = if (hasVerified) {
+                "Verified number: $savedNumber"
+            } else {
+                "Optional — entering a number sends a welcoming invite with a 6-digit code to verify."
+            }
+            setTextColor(if (hasVerified) AeroGlassUi.ACCENT_SKY else AeroGlassUi.TEXT_SECONDARY)
+        }
+
+        step4SendInviteBtn?.isEnabled = hasSend && rateLimit.allowed
+
+        if (pending != null) {
+            step4PendingPanel?.visibility = View.VISIBLE
+            val autoNote = if (hasReceive) {
+                "Ask them to share the 6-digit code or reply to the text with the code to verify automatically."
+            } else {
+                "Ask them to share the 6-digit code to enter below."
+            }
+            step4PendingInfo?.text = "Invite sent to ${pending.phoneNumber}. $autoNote"
+            step4ResendBtn?.isEnabled = hasSend && rateLimit.allowed
+        } else {
+            step4PendingPanel?.visibility = View.GONE
+        }
+
+        if (!rateLimit.allowed) {
+            step4CooldownText?.visibility = View.VISIBLE
+            step4CooldownText?.text = rateLimit.reason.orEmpty()
+            scheduleSmsCooldownTicker(if (rateLimit.isLongCooldown) 15_000L else 1_000L)
+        } else {
+            stopSmsCooldownTicker()
+            if (rateLimit.attemptsRemaining < SmsVerification.MAX_SENDS_BEFORE_COOLDOWN) {
+                step4CooldownText?.visibility = View.VISIBLE
+                step4CooldownText?.text =
+                    "Invite attempts remaining before cooldown: ${rateLimit.attemptsRemaining} of ${SmsVerification.MAX_SENDS_BEFORE_COOLDOWN}"
+            } else {
+                step4CooldownText?.visibility = View.GONE
+            }
+        }
     }
 
-    /** Saves the optional phone number if entered; returns false if non-empty and invalid. */
-    private fun saveOptionalPhoneNumber(): Boolean {
+    private fun scheduleSmsCooldownTicker(delayMs: Long) {
+        stopSmsCooldownTicker()
+        val tick = Runnable {
+            if (currentStep == STEP_SMS) {
+                refreshStep4Ui()
+            }
+        }
+        smsCooldownTicker = tick
+        mainHandler.postDelayed(tick, delayMs)
+    }
+
+    private fun stopSmsCooldownTicker() {
+        smsCooldownTicker?.let { mainHandler.removeCallbacks(it) }
+        smsCooldownTicker = null
+    }
+
+    /** Builds the normalized candidate phone number from Screen 4's country spinner & input, or "" if empty. */
+    private fun buildStep4CandidateNumber(): String {
         val raw = step4PhoneInput?.text?.toString().orEmpty().trim()
         phoneDraft = raw
-        if (raw.isEmpty()) {
-            return true
-        }
+        if (raw.isEmpty()) return ""
         val prefix = COUNTRY_CODES[selectedCountryIndex.coerceIn(0, COUNTRY_CODES.lastIndex)].prefix
         val combined = if (prefix.isNotEmpty()) {
             val digits = raw.filter { it.isDigit() }
@@ -852,19 +1111,120 @@ class PermissionsSetupActivity : Activity() {
         } else {
             raw
         }
-        if (combined.isEmpty()) {
-            return true
+        return if (combined.isEmpty()) "" else Prefs.normalizePhoneNumber(combined)
+    }
+
+    private fun sendStep4VerificationInvite() {
+        if (!hasSmsPermission()) {
+            requestStep4SmsPermissions()
+            return
         }
-        val normalized = Prefs.normalizePhoneNumber(combined)
-        if (!Prefs.isValidPhoneNumber(normalized)) {
+        val candidate = buildStep4CandidateNumber()
+        if (candidate.isEmpty()) {
+            toast("Enter a phone number first, or tap Next to skip")
+            return
+        }
+        if (!Prefs.isValidPhoneNumber(candidate)) {
+            toast("Enter a valid phone number (digits, optional leading +)")
+            return
+        }
+        if (SmsVerification.isAlreadyVerifiedNumber(this, candidate)) {
+            toast("This phone number is already verified")
+            return
+        }
+        triggerStep4InviteSend(candidate)
+    }
+
+    private fun triggerStep4InviteSend(normalizedNumber: String) {
+        when (val result = SmsVerification.sendInvite(this, normalizedNumber)) {
+            is SmsVerification.SendInviteResult.Sent -> {
+                step4CodeInput?.setText("")
+                toast("Invite sent to ${result.phoneNumber}. Enter the 6-digit code or have them reply with it.")
+            }
+            is SmsVerification.SendInviteResult.RateLimited -> {
+                toast(result.decision.reason ?: "Please wait before sending another invite")
+            }
+            is SmsVerification.SendInviteResult.Error -> {
+                toast(result.message)
+            }
+        }
+        refreshStep4Ui()
+    }
+
+    private fun verifyStep4Code() {
+        val entered = step4CodeInput?.text?.toString().orEmpty().trim()
+        if (entered.isEmpty()) {
+            toast("Enter the 6-digit verification code")
+            return
+        }
+        when (val result = SmsVerification.verifyCodeManually(this, entered)) {
+            is SmsVerification.VerifyResult.Verified -> {
+                step4CodeInput?.setText("")
+                toast("Phone number ${result.phoneNumber} verified!")
+            }
+            is SmsVerification.VerifyResult.WrongCode -> {
+                toast("Incorrect code (${result.attemptsLeft} attempt(s) left)")
+            }
+            is SmsVerification.VerifyResult.Expired -> {
+                step4CodeInput?.setText("")
+                toast("Verification code expired. Send a new invite to try again.")
+            }
+            is SmsVerification.VerifyResult.TooManyWrongAttempts -> {
+                step4CodeInput?.setText("")
+                toast("Too many incorrect guesses. Send a new invite to try again.")
+            }
+            is SmsVerification.VerifyResult.NoPending -> {
+                toast("Send a verification invite first")
+            }
+        }
+        refreshStep4Ui()
+    }
+
+    private fun handleStep4Next() {
+        if (!isFirstSetup) {
+            goToStep(STEP_WATCHER)
+            return
+        }
+        val candidate = buildStep4CandidateNumber()
+        if (candidate.isEmpty()) {
+            goToStep(STEP_WATCHER)
+            return
+        }
+        if (!Prefs.isValidPhoneNumber(candidate)) {
             toast("Enter a valid phone number, or leave it blank to set up later")
-            return false
+            return
         }
-        Prefs.setSmsPhoneNumber(this, normalized)
-        WatcherMessages.syncConfig(this)
-        DailyStatusWorker.syncSchedule(this)
-        WeeklySummaryWorker.syncSchedule(this)
-        return true
+        if (SmsVerification.isAlreadyVerifiedNumber(this, candidate)) {
+            goToStep(STEP_WATCHER)
+            return
+        }
+
+        val pending = SmsVerification.getPending(this)
+        val hasPendingForCandidate = pending != null && pending.phoneNumber == candidate
+        val primaryLabel = if (hasPendingForCandidate) "Stay & Verify" else "Send Invite"
+        showManagedDialog(
+            AeroGlassUi.createGlassDialog(
+                context = this,
+                title = "Phone Number Not Verified",
+                message = "To prevent sending alerts to the wrong number, $candidate must be verified with a 6-digit invite code before it is saved.\n\n" +
+                    "You can verify it now (by entering the code or having them reply to the invite text), or skip adding a number for now and set it up later under PIN Settings → Text Message Alerts.",
+                positiveText = primaryLabel,
+                onPositive = { dlg ->
+                    dlg.dismiss()
+                    if (!hasPendingForCandidate) {
+                        triggerStep4InviteSend(candidate)
+                    }
+                },
+                negativeText = "Skip Number",
+                onNegative = { dlg ->
+                    dlg.dismiss()
+                    phoneDraft = ""
+                    step4PhoneInput?.setText("")
+                    SmsVerification.cancelPending(this)
+                    goToStep(STEP_WATCHER)
+                },
+            ),
+        )
     }
 
     // ---- Screen 5: Check for Watcher App ----
@@ -1388,11 +1748,11 @@ class PermissionsSetupActivity : Activity() {
                 AeroGlassUi.createGlassDialog(
                     context = this,
                     title = "No Apps Blocked or Limited",
-                    message = "You have not selected any apps to PIN-block or set time limits on. You can add them later from the home screen using your PIN. Do you want to continue anyway?",
+                    message = "You have not selected any apps to PIN-block or set time limits on. You can add them later from PIN Settings on the home screen. Do you want to continue to the setup summary?",
                     positiveText = "Continue",
                     onPositive = { dlg ->
                         dlg.dismiss()
-                        finishFirstSetup()
+                        goToStep(STEP_COMPLETE)
                     },
                     negativeText = "Go Back",
                     onNegative = { it.dismiss() },
@@ -1400,7 +1760,181 @@ class PermissionsSetupActivity : Activity() {
             )
             return
         }
-        finishFirstSetup()
+        goToStep(STEP_COMPLETE)
+    }
+
+    // ---- Screen 9: All Done / Setup Review ----
+
+    private fun renderStep9Complete() {
+        val dp = { value: Float -> AeroGlassUi.dp(this, value) }
+        val column = baseColumn()
+
+        val backBtn = AeroGlassUi.createTopBarBackButton(this, "Back") {
+            goToStep(STEP_TIME_LIMITS)
+        }
+        column.addView(backBtn)
+
+        column.addView(AeroGlassUi.createTitle(this, "You're All Set!", sizeSp = 31f, centered = true))
+        column.addView(
+            TakeABreakWindowView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(204f), dp(156f)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(4f)
+                    bottomMargin = dp(12f)
+                }
+            },
+        )
+
+        val appLabels = AppList.controllableApps(this).toMap()
+        val accEnabled = isAccessibilityEnabled(this)
+        val watcherInstalled = PeerLink.isWatcherInstalled(this)
+        val phoneNumber = Prefs.getSmsPhoneNumber(this)
+        val hasVerifiedPhone = Prefs.isValidPhoneNumber(phoneNumber)
+        val lockedPkgs = Prefs.getLockedPackages(this)
+        val limits = Prefs.getAllLimits(this)
+
+        val lockedSummary = if (lockedPkgs.isEmpty()) {
+            "None yet"
+        } else {
+            val names = lockedPkgs.map { appLabels[it] ?: it }.sorted()
+            val preview = names.take(4).joinToString(", ")
+            val extra = if (names.size > 4) " + ${names.size - 4} more" else ""
+            "${names.size} app${if (names.size == 1) "" else "s"} ($preview$extra)"
+        }
+
+        val limitsSummary = if (limits.isEmpty()) {
+            "None yet"
+        } else {
+            val entries = limits.entries
+                .map { (pkg, mins) ->
+                    val name = appLabels[pkg] ?: pkg
+                    val h = mins / 60
+                    val m = mins % 60
+                    val dur = when {
+                        (h > 0) && (m > 0) -> "${h}h ${m}m"
+                        h > 0 -> "${h}h"
+                        else -> "${m}m"
+                    }
+                    "$name ($dur)"
+                }
+                .sorted()
+            val preview = entries.take(4).joinToString(", ")
+            val extra = if (entries.size > 4) " + ${entries.size - 4} more" else ""
+            "${entries.size} app${if (entries.size == 1) "" else "s"} ($preview$extra)"
+        }
+
+        val reviewCard = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12f)
+            }
+        }
+        reviewCard.addView(AeroGlassUi.createSectionTitle(this, "Setup Review"))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "Accessibility Service",
+                value = if (accEnabled) "Enabled" else "Off",
+                highlight = accEnabled,
+            ),
+        )
+        reviewCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 4f))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "Take a Break Watcher",
+                value = if (watcherInstalled) "Set up & monitoring" else "Not installed",
+                highlight = watcherInstalled,
+            ),
+        )
+        reviewCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 4f))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "PIN Protection",
+                value = if (Prefs.isPinSet(this)) "Set" else "Not set",
+                highlight = Prefs.isPinSet(this),
+            ),
+        )
+        reviewCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 4f))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "Alert Phone Number",
+                value = if (hasVerifiedPhone) "Verified ($phoneNumber)" else "Not set (optional)",
+                highlight = hasVerifiedPhone,
+            ),
+        )
+        reviewCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 4f))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "PIN-Locked Apps",
+                value = lockedSummary,
+                highlight = lockedPkgs.isNotEmpty(),
+            ),
+        )
+        reviewCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 4f))
+        reviewCard.addView(
+            buildReviewRow(
+                label = "Daily Time Limits",
+                value = limitsSummary,
+                highlight = limits.isNotEmpty(),
+            ),
+        )
+        column.addView(reviewCard)
+
+        val nextCard = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(14f)
+            }
+        }
+        nextCard.addView(AeroGlassUi.createSectionTitle(this, "What Happens Next"))
+        nextCard.addView(
+            AeroGlassUi.createBodyText(
+                this,
+                "Take a Break is now active in the background and will automatically protect your locked apps and daily limits.\n\n" +
+                    "• View your screen time anytime under Time Spent on Apps (no PIN needed).\n" +
+                    "• Open PIN Settings on the home screen whenever you want to update blocked apps, time limits, SMS alerts, or your PIN.",
+                secondary = true,
+            ).apply {
+                setPadding(0, 0, 0, 0)
+            },
+        )
+        column.addView(nextCard)
+
+        column.addView(
+            primaryButton("Go to Home Screen", AeroGlassUi.GlassTone.LIQUID_SKY) {
+                finishFirstSetup()
+            },
+        )
+
+        setScrollContent(column)
+    }
+
+    private fun buildReviewRow(label: String, value: String, highlight: Boolean): LinearLayout {
+        val dp = { v: Float -> AeroGlassUi.dp(this, v) }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(3f), 0, dp(3f))
+            addView(
+                TextView(this@PermissionsSetupActivity).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = AeroGlassUi.minimalistFont(light = false)
+                    setTextColor(AeroGlassUi.TEXT_SECONDARY)
+                },
+            )
+            addView(
+                TextView(this@PermissionsSetupActivity).apply {
+                    text = value
+                    textSize = 15f
+                    typeface = AeroGlassUi.minimalistFont(light = false)
+                    setTextColor(if (highlight) AeroGlassUi.ACCENT_SKY else AeroGlassUi.TEXT_BLACK)
+                    setPadding(0, dp(1f), 0, 0)
+                },
+            )
+        }
     }
 
     private fun finishFirstSetup() {
@@ -1574,6 +2108,7 @@ class PermissionsSetupActivity : Activity() {
         private const val STEP_PIN = 6
         private const val STEP_APP_BLOCKING = 7
         private const val STEP_TIME_LIMITS = 8
+        private const val STEP_COMPLETE = 9
 
         private const val STATE_STEP = "setup_step"
         private const val STATE_AWAITING_ACC = "awaiting_acc"

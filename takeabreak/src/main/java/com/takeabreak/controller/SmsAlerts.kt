@@ -386,6 +386,44 @@ object SmsAlerts {
         notifyQueueChanged(app)
     }
 
+    /**
+     * Sends a one-off SMS directly to [destination] without reading or modifying the saved alert
+     * phone number or durable alert outbox. Used exclusively for phone-number verification invites
+     * so unverified numbers never receive regular accountability alerts.
+     *
+     * Returns null if handed off to [SmsManager] cleanly, or an error message if blocked.
+     */
+    @Synchronized
+    fun sendDirectSms(context: Context, destination: String, message: String): String? {
+        val app = context.applicationContext
+        val normalized = Prefs.normalizePhoneNumber(destination)
+        if (!Prefs.isValidPhoneNumber(normalized)) return "enter a valid phone number"
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.SEND_SMS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "SMS permission is not granted"
+        }
+        if (isAirplaneModeOn(app)) {
+            return "airplane mode is on; turn it off to send a verification invite"
+        }
+        val sms = smsManager(app) ?: return "SMS service is unavailable on this device"
+        val text = message.trim()
+        if (text.isEmpty()) return "empty message"
+        return try {
+            val parts = sms.divideMessage(text)
+            if (parts.size <= 1) {
+                sms.sendTextMessage(normalized, null, text, null, null)
+            } else {
+                sms.sendMultipartTextMessage(normalized, null, parts, null, null)
+            }
+            Log.i(TAG, "Direct verification SMS handed to modem for $normalized (${parts.size} part(s))")
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "Direct verification SMS threw for $normalized", e)
+            e.message ?: "failed to send SMS"
+        }
+    }
+
     @Synchronized
     fun statusSummary(context: Context): String {
         val app = context.applicationContext

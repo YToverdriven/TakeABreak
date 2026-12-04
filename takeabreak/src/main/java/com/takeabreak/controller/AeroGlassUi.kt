@@ -20,11 +20,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -439,17 +441,26 @@ object AeroGlassUi {
         setOnClickListener { onClick() }
     }
 
-    /** Top-left compact back/save pill button row. */
+    /** Top-left compact back/save pill button row with a vertically centered, crisp arrow. */
     fun createTopBarBackButton(
         context: Context,
         label: String = "Back",
         onClick: () -> Unit,
     ): Button = createCompactGlassButton(
         context = context,
-        label = if (label == "Back") "\u2190  Back" else label,
+        label = label,
         tone = GlassTone.LIQUID_FROST,
         onClick = onClick,
     ).apply {
+        includeFontPadding = false
+        if (label == "Back") {
+            val arrow = BackArrowDrawable(context)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(arrow, null, null, null)
+            compoundDrawablePadding = dp(context, 7f)
+            // Visual pill body has 2dp top inset and 6dp bottom inset (4dp difference), so
+            // 7dp top / 11dp bottom aligns both the larger arrow and label at dead center.
+            setPadding(dp(context, 14f), dp(context, 7f), dp(context, 18f), dp(context, 11f))
+        }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -457,6 +468,62 @@ object AeroGlassUi {
             gravity = Gravity.START
             bottomMargin = dp(context, 8f)
         }
+    }
+
+    /** Compact circular Liquid Glass (?) help button for inline option explanations. */
+    @SuppressLint("ClickableViewAccessibility")
+    fun createHelpIconButton(
+        context: Context,
+        description: String,
+        onClick: () -> Unit,
+    ): Button = Button(context).apply {
+        text = "?"
+        contentDescription = description
+        isAllCaps = false
+        textSize = 14f
+        typeface = minimalistFont(light = false)
+        includeFontPadding = false
+        setTextColor(ACCENT_SKY)
+        gravity = Gravity.CENTER
+        stateListAnimator = null
+        elevation = 0f
+        background = LiquidGlassPillDrawable(context, GlassTone.LIQUID_FROST, cornerDp = 18f)
+        val size = dp(context, 36f)
+        minWidth = size
+        minimumWidth = size
+        minHeight = size
+        minimumHeight = size
+        setPadding(0, dp(context, 0f), 0, dp(context, 4f))
+        layoutParams = LinearLayout.LayoutParams(size, size).apply {
+            marginStart = dp(context, 6f)
+        }
+        attachPressFeedback(this)
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * Collapsible Liquid Glass section toggle button with a crisp trailing chevron that
+     * clearly indicates expanded vs. collapsed state.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    fun createCollapsibleHeaderButton(
+        context: Context,
+        label: String,
+        expanded: Boolean,
+        tone: GlassTone = GlassTone.LIQUID_FROST,
+        onClick: () -> Unit,
+    ): Pair<Button, ChevronDrawable> {
+        val chevron = ChevronDrawable(context).apply {
+            this.expanded = expanded
+        }
+        val btn = createGlassButton(context, label, tone, onClick).apply {
+            // Balance start/end compound drawable space so the label remains optically centered.
+            val spacer = EmptyIntrinsicDrawable(chevron.intrinsicWidth, chevron.intrinsicHeight)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(spacer, null, chevron, null)
+            compoundDrawablePadding = dp(context, 8f)
+            setPadding(dp(context, 18f), dp(context, 12f), dp(context, 18f), dp(context, 14f))
+        }
+        return btn to chevron
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -813,23 +880,41 @@ object AeroGlassUi {
             )
         }
 
-        dialog = AlertDialog.Builder(context)
-            .setView(wrapper)
-            .setCancelable(cancelable)
-            .create()
-        dialog.setCanceledOnTouchOutside(cancelable)
-        dialog.setOnShowListener {
-            dialog.window?.let { win ->
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setPadding(0, 0, 0, 0)
-                win.setDimAmount(0.30f)
-                val dm = context.resources.displayMetrics
-                val maxW = dp(context, maxWidthDp)
-                val margin = dp(context, 28f)
-                val targetW = min(dm.widthPixels - margin, maxW).coerceAtLeast(dp(context, 260f))
-                win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+        val dm = context.resources.displayMetrics
+        val maxW = dp(context, maxWidthDp)
+        val margin = dp(context, 28f)
+        val targetW = min(dm.widthPixels - margin, maxW).coerceAtLeast(dp(context, 260f))
+
+        // Configure window dimensions, gravity, and transparent background synchronously inside
+        // onCreate (before Dialog.show() calls WindowManager.addView) so the enter animation
+        // fades in at exact screen center instead of starting northwest and snapping afterward.
+        dialog = object : AlertDialog(context) {
+            override fun onCreate(savedInstanceState: Bundle?) {
+                requestWindowFeature(Window.FEATURE_NO_TITLE)
+                super.onCreate(savedInstanceState)
+                setContentView(
+                    wrapper,
+                    ViewGroup.LayoutParams(
+                        targetW,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                window?.let { win ->
+                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                    win.decorView.setPadding(0, 0, 0, 0)
+                    win.setGravity(Gravity.CENTER)
+                    win.setDimAmount(0.30f)
+                    win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.clearFlags(
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+                    )
+                    win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+                }
             }
         }
+        dialog.setCancelable(cancelable)
+        dialog.setCanceledOnTouchOutside(cancelable)
         return dialog
     }
 
@@ -1472,6 +1557,128 @@ object AeroGlassUi {
 
         @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** Crisp, slightly larger left-pointing arrow mathematically centered within its bounds. */
+    private class BackArrowDrawable(context: Context) : Drawable() {
+        private val sizePx = dp(context, 20f)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpF(context, 1.85f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = TEXT_BLACK
+        }
+        private val path = Path()
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if ((w <= 0f) || (h <= 0f)) return
+            val cy = b.exactCenterY()
+            val leftX = b.left + (w * 0.16f)
+            val rightX = b.left + (w * 0.84f)
+            val headW = w * 0.30f
+            val headH = h * 0.28f
+
+            path.reset()
+            // Horizontal shaft
+            path.moveTo(rightX, cy)
+            path.lineTo(leftX, cy)
+            // Arrowhead
+            path.moveTo(leftX + headW, cy - headH)
+            path.lineTo(leftX, cy)
+            path.lineTo(leftX + headW, cy + headH)
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** Clean collapsible menu chevron indicator (down when collapsed, up when expanded). */
+    class ChevronDrawable(context: Context) : Drawable() {
+        private val sizePx = dp(context, 18f)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpF(context, 1.75f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = TEXT_SECONDARY
+        }
+        private val path = Path()
+
+        var expanded: Boolean = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    invalidateSelf()
+                }
+            }
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if ((w <= 0f) || (h <= 0f)) return
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val halfW = w * 0.28f
+            val halfH = h * 0.16f
+
+            path.reset()
+            if (expanded) {
+                path.moveTo(cx - halfW, cy + halfH)
+                path.lineTo(cx, cy - halfH)
+                path.lineTo(cx + halfW, cy + halfH)
+            } else {
+                path.moveTo(cx - halfW, cy - halfH)
+                path.lineTo(cx, cy + halfH)
+                path.lineTo(cx + halfW, cy - halfH)
+            }
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** Transparent spacer drawable matching a compound icon's width to keep button text centered. */
+    private class EmptyIntrinsicDrawable(
+        private val widthPx: Int,
+        private val heightPx: Int,
+    ) : Drawable() {
+        override fun getIntrinsicWidth(): Int = widthPx
+        override fun getIntrinsicHeight(): Int = heightPx
+        override fun draw(canvas: Canvas) {}
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSPARENT
     }
 
     private class MaxHeightScrollView(

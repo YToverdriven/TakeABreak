@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 1.0.2 (2026-12-03)
+
+- **Version 1.0.2** (versionCode 1002) on both Take a Break and Take a Break Watcher.
+- **SMS phone-number invite & verification (`SmsVerification`, `SmsVerificationReceiver`):**
+  - Entering a new alert phone number (in **Text Message Alerts** or during first-time setup) sends a warm, welcoming invite SMS containing a randomly generated 6-digit code instead of saving or alerting unverified numbers immediately.
+  - Supports both manual code entry and automatic verification when the recipient replies to the text message with the code (`RECEIVE_SMS`, `BROADCAST_SMS`-guarded; ignored whenever no verification is pending, and message contents are never logged or stored).
+  - Enforces a 60-second spacing between invites and caps invites at 3 sends before a 6-hour cooldown (plus 15-minute code expiry and 5 max wrong guesses) to prevent spam or unauthorized texts.
+- **Once-a-day status check `(?)` help button:** Added a Liquid Glass `(?)` help button next to **Once-a-day status check** in both **Text Message Alerts** and first-time setup explaining what the daily check-in sends with a sample SMS.
+- **"You're All Set!" setup conclusion & review screen:** Added a final review screen (Screen 9) after configuring app blocking and time limits so first-time users see a full summary of their setup and what happens next before opening the home screen.
+- **Collapsible "PIN Settings" home menu:** Replaced the home screen's dividing line with a collapsible **PIN Settings** menu grouping all PIN-gated screens (`App Usage Limits (PIN)`, `Select Apps to Lock (PIN)`, `Text Message Alerts (PIN)`, `Change PIN`, and `Debug` in debug builds).
+- **Fixed PIN pad / dialog fade-in animation jump:** Configured Liquid Glass dialog window bounds, gravity, transparency, and focus flags synchronously in `AlertDialog.onCreate` (before `WindowManager.addView`) so the PIN pad and other dialogs fade in cleanly at exact screen center instead of starting northwest and snapping.
+- **Improved Back button arrow alignment & size:** Replaced the small Unicode arrow with a slightly larger, mathematically vertically centered custom vector arrow on Back buttons in both apps.
+- Files: SmsVerification.kt (new), SmsVerificationReceiver.kt (new), SmsVerificationTest.kt (new), SmsAlerts.kt, SmsAlertsActivity.kt, PermissionsSetupActivity.kt, MainActivity.kt, AeroGlassUi.kt, AndroidManifest.xml, strings.xml, build.gradle.kts. Watcher: AeroGlassUi.kt, MainActivity.kt, DebugPanel.kt, strings.xml, build.gradle.kts. Docs: README.md, ARCHITECTURE.md, VERSION_NOTES.md.
+
 ## 1.0.1 (2026-12-03)
 
 - **Version 1.0.1** (versionCode 1001) on both Take a Break and Take a Break Watcher.

@@ -7,7 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.text.InputFilter
 import android.text.InputType
 import android.text.format.DateFormat
 import android.view.Gravity
@@ -22,12 +25,21 @@ import java.time.DayOfWeek
 import java.util.Calendar
 
 /**
- * PIN-gated configuration page for SMS alerts: destination phone number, per-event toggles,
- * daily status check time (default 8:00 PM), weekly summary schedule (default Sunday 9:00 AM),
- * SMS permission, and retry queue status.
+ * PIN-gated configuration page for SMS alerts: verified destination phone number, per-event
+ * toggles, daily status check time (default 8:00 PM) with (?) explanation, weekly summary schedule
+ * (default Sunday 9:00 AM), SMS permissions, and retry queue status.
  */
 class SmsAlertsActivity : PinLockedActivity() {
+    private lateinit var verifiedStatusView: TextView
     private lateinit var phoneInput: EditText
+    private lateinit var sendInviteBtn: Button
+    private lateinit var clearNumberBtn: Button
+    private lateinit var pendingPanel: LinearLayout
+    private lateinit var pendingInfoView: TextView
+    private lateinit var verifyCodeInput: EditText
+    private lateinit var verifyCodeBtn: Button
+    private lateinit var resendInviteBtn: Button
+    private lateinit var cooldownView: TextView
     private lateinit var statusView: TextView
     private lateinit var restrictedBtn: Button
     private lateinit var permBtn: Button
@@ -38,25 +50,44 @@ class SmsAlertsActivity : PinLockedActivity() {
     private lateinit var changeWeeklyDayBtn: Button
     private lateinit var changeWeeklyTimeBtn: Button
 
-    private val queueReceiver = object : BroadcastReceiver() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var cooldownTicker: Runnable? = null
+
+    private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == SmsVerification.ACTION_VERIFICATION_UPDATED) {
+                val verified = intent.getStringExtra(SmsVerification.EXTRA_VERIFIED_NUMBER)
+                val auto = intent.getBooleanExtra(SmsVerification.EXTRA_AUTO_VERIFIED, false)
+                if (!verified.isNullOrEmpty()) {
+                    phoneInput.setText(verified)
+                    verifyCodeInput.setText("")
+                    if (auto) {
+                        toast("Phone number $verified verified automatically via SMS reply!")
+                    }
+                }
+            }
             refreshStatus()
         }
     }
 
     override fun onStart() {
         super.onStart()
+        val filter = IntentFilter().apply {
+            addAction(SmsAlerts.ACTION_QUEUE_UPDATED)
+            addAction(SmsVerification.ACTION_VERIFICATION_UPDATED)
+        }
         ContextCompat.registerReceiver(
             this,
-            queueReceiver,
-            IntentFilter(SmsAlerts.ACTION_QUEUE_UPDATED),
+            statusReceiver,
+            filter,
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
     }
 
     override fun onStop() {
+        stopCooldownTicker()
         try {
-            unregisterReceiver(queueReceiver)
+            unregisterReceiver(statusReceiver)
         } catch (_: Exception) {
         }
         super.onStop()
@@ -81,11 +112,11 @@ class SmsAlertsActivity : PinLockedActivity() {
         val title = AeroGlassUi.createTitle(this, getString(R.string.sms_alerts_title))
         val intro = AeroGlassUi.createBodyText(
             this,
-            "Alerts are sent by SMS to the number below. Leave blank to turn off all SMS alerts. If the phone is in airplane mode or has no service, failed alerts wait in a retry queue with backoff and rate limits.",
+            "Alerts are sent by SMS to your verified accountability partner's number. To prevent unauthorized messages, new numbers receive a welcoming invite with a 6-digit verification code.",
             secondary = true,
         )
 
-        // Card 1: Phone Number & SMS Controls
+        // Card 1: Phone Number Verification & SMS Controls
         val phoneCard = AeroGlassUi.createGlassCard(this, cornerDp = 22f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -97,28 +128,123 @@ class SmsAlertsActivity : PinLockedActivity() {
 
         val phoneLabel = AeroGlassUi.createSectionTitle(this, "Alert phone number")
 
+        verifiedStatusView = AeroGlassUi.createCaptionText(this, "").apply {
+            setPadding(0, 0, 0, dp(6f))
+        }
+
         phoneInput = AeroGlassUi.createGlassInput(
             this,
-            "Phone number (blank = off)",
+            "Phone number (e.g. +15551234567)",
             InputType.TYPE_CLASS_PHONE,
         ).apply {
             setText(Prefs.getSmsPhoneNumber(this@SmsAlertsActivity))
         }
 
-        val saveNumberBtn = AeroGlassUi.createGlassButton(
+        sendInviteBtn = AeroGlassUi.createGlassButton(
             this,
-            "Save Phone Number",
+            "Send Verification Invite",
             AeroGlassUi.GlassTone.LIQUID_SKY,
         ) {
-            savePhoneNumber()
+            sendVerificationInvite()
+        }
+
+        clearNumberBtn = AeroGlassUi.createGlassButton(
+            this,
+            "Clear Saved Number",
+            AeroGlassUi.GlassTone.LIQUID_FROST,
+        ) {
+            clearSavedPhoneNumber()
+        }
+
+        // Inline Pending Verification Panel
+        pendingPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4f), 0, dp(4f))
+        }
+
+        pendingPanel.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 6f))
+        pendingPanel.addView(AeroGlassUi.createSectionTitle(this, "Verify phone number"))
+
+        pendingInfoView = AeroGlassUi.createCaptionText(this, "").apply {
+            setPadding(0, 0, 0, dp(8f))
+        }
+
+        verifyCodeInput = AeroGlassUi.createGlassInput(
+            this,
+            "Enter 6-digit code",
+            InputType.TYPE_CLASS_NUMBER,
+        ).apply {
+            filters = arrayOf(InputFilter.LengthFilter(8))
+        }
+
+        verifyCodeBtn = AeroGlassUi.createGlassButton(
+            this,
+            "Verify Code",
+            AeroGlassUi.GlassTone.LIQUID_SKY,
+        ) {
+            verifyEnteredCode()
+        }
+
+        val pendingActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(4f)
+                bottomMargin = dp(4f)
+            }
+        }
+
+        resendInviteBtn = AeroGlassUi.createCompactGlassButton(
+            this,
+            "Resend Invite",
+            AeroGlassUi.GlassTone.LIQUID_CLEAR,
+        ) {
+            val pending = SmsVerification.getPending(this) ?: return@createCompactGlassButton
+            triggerInviteSend(pending.phoneNumber)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6f)
+            }
+        }
+
+        val cancelVerifyBtn = AeroGlassUi.createCompactGlassButton(
+            this,
+            "Cancel",
+            AeroGlassUi.GlassTone.LIQUID_FROST,
+        ) {
+            SmsVerification.cancelPending(this)
+            verifyCodeInput.setText("")
+            toast("Pending verification cancelled")
+            refreshStatus()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6f)
+            }
+        }
+
+        pendingActionRow.addView(resendInviteBtn)
+        pendingActionRow.addView(cancelVerifyBtn)
+
+        pendingPanel.addView(pendingInfoView)
+        pendingPanel.addView(verifyCodeInput)
+        pendingPanel.addView(verifyCodeBtn)
+        pendingPanel.addView(pendingActionRow)
+
+        cooldownView = AeroGlassUi.createCaptionText(this, "").apply {
+            setPadding(dp(2f), dp(4f), dp(2f), dp(6f))
+            visibility = View.GONE
         }
 
         permBtn = AeroGlassUi.createGlassButton(
             this,
-            "Grant SMS Permission",
+            "Grant SMS Permissions",
             AeroGlassUi.GlassTone.LIQUID_CLEAR,
         ) {
-            requestPermissions(arrayOf(Manifest.permission.SEND_SMS), SMS_REQUEST)
+            requestSmsPermissions()
         }
 
         restrictedBtn = AeroGlassUi.createGlassButton(
@@ -138,8 +264,12 @@ class SmsAlertsActivity : PinLockedActivity() {
         }
 
         phoneCard.addView(phoneLabel)
+        phoneCard.addView(verifiedStatusView)
         phoneCard.addView(phoneInput)
-        phoneCard.addView(saveNumberBtn)
+        phoneCard.addView(sendInviteBtn)
+        phoneCard.addView(pendingPanel)
+        phoneCard.addView(cooldownView)
+        phoneCard.addView(clearNumberBtn)
         phoneCard.addView(permBtn)
         phoneCard.addView(restrictedBtn)
         phoneCard.addView(testBtn)
@@ -189,6 +319,11 @@ class SmsAlertsActivity : PinLockedActivity() {
             Prefs.setAlertTimeChangeEnabled(this@SmsAlertsActivity, checked)
         }
 
+        val dailyStatusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val dailyStatusCb = AeroGlassUi.createGlassCheckBox(
             this,
             "Once-a-day status check",
@@ -197,7 +332,19 @@ class SmsAlertsActivity : PinLockedActivity() {
             Prefs.setDailyStatusEnabled(this@SmsAlertsActivity, checked)
             DailyStatusWorker.syncSchedule(this@SmsAlertsActivity)
             refreshDailyTimeUi()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+
+        val dailyStatusHelpBtn = AeroGlassUi.createHelpIconButton(
+            this,
+            "About once-a-day status check",
+        ) {
+            showDailyStatusHelpDialog()
+        }
+
+        dailyStatusRow.addView(dailyStatusCb)
+        dailyStatusRow.addView(dailyStatusHelpBtn)
 
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -282,7 +429,7 @@ class SmsAlertsActivity : PinLockedActivity() {
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
         togglesCard.addView(timeChangeCb)
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
-        togglesCard.addView(dailyStatusCb)
+        togglesCard.addView(dailyStatusRow)
         togglesCard.addView(timeRow)
         togglesCard.addView(AeroGlassUi.createDivider(this, verticalMarginDp = 3f))
         togglesCard.addView(weeklySummaryCb)
@@ -330,8 +477,14 @@ class SmsAlertsActivity : PinLockedActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != SMS_REQUEST) return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            toast("SMS permission granted")
+        if (SmsVerification.hasSendSmsPermission(this)) {
+            toast(
+                if (SmsVerification.hasReceiveSmsPermission(this)) {
+                    "SMS permissions granted"
+                } else {
+                    "Send SMS granted (manual verification available)"
+                },
+            )
             SmsAlerts.processQueue(this)
         } else {
             showSmsRestrictedHelp()
@@ -339,16 +492,27 @@ class SmsAlertsActivity : PinLockedActivity() {
         refreshStatus()
     }
 
-    private fun savePhoneNumber() {
+    private fun requestSmsPermissions() {
+        val missing = buildList {
+            if (!SmsVerification.hasSendSmsPermission(this@SmsAlertsActivity)) {
+                add(Manifest.permission.SEND_SMS)
+            }
+            if (!SmsVerification.hasReceiveSmsPermission(this@SmsAlertsActivity)) {
+                add(Manifest.permission.RECEIVE_SMS)
+            }
+        }
+        if (missing.isEmpty()) return
+        requestPermissions(missing.toTypedArray(), SMS_REQUEST)
+    }
+
+    private fun sendVerificationInvite() {
         val raw = phoneInput.text?.toString().orEmpty().trim()
         if (raw.isEmpty()) {
-            Prefs.setSmsPhoneNumber(this, "")
-            SmsAlerts.clearQueue(this)
-            WatcherMessages.syncConfig(this)
-            DailyStatusWorker.syncSchedule(this)
-            WeeklySummaryWorker.syncSchedule(this)
-            toast("Phone number cleared; SMS alerts disabled")
-            refreshStatus()
+            if (Prefs.isValidPhoneNumber(Prefs.getSmsPhoneNumber(this))) {
+                clearSavedPhoneNumber()
+            } else {
+                toast("Enter a phone number to send a verification invite")
+            }
             return
         }
         val normalized = Prefs.normalizePhoneNumber(raw)
@@ -356,25 +520,88 @@ class SmsAlertsActivity : PinLockedActivity() {
             toast("Enter a valid phone number (digits, optional leading +)")
             return
         }
-        Prefs.setSmsPhoneNumber(this, normalized)
+        if (SmsVerification.isAlreadyVerifiedNumber(this, normalized)) {
+            phoneInput.setText(normalized)
+            toast("This phone number is already verified and active")
+            return
+        }
+        if (!SmsVerification.hasSendSmsPermission(this)) {
+            requestSmsPermissions()
+            return
+        }
         phoneInput.setText(normalized)
+        triggerInviteSend(normalized)
+    }
+
+    private fun triggerInviteSend(normalizedNumber: String) {
+        when (val result = SmsVerification.sendInvite(this, normalizedNumber)) {
+            is SmsVerification.SendInviteResult.Sent -> {
+                verifyCodeInput.setText("")
+                toast(
+                    "Invite sent to ${result.phoneNumber}. Enter the 6-digit code or have them reply with it.",
+                )
+            }
+            is SmsVerification.SendInviteResult.RateLimited -> {
+                toast(result.decision.reason ?: "Please wait before sending another invite")
+            }
+            is SmsVerification.SendInviteResult.Error -> {
+                toast(result.message)
+            }
+        }
+        refreshStatus()
+    }
+
+    private fun verifyEnteredCode() {
+        val entered = verifyCodeInput.text?.toString().orEmpty().trim()
+        if (entered.isEmpty()) {
+            toast("Enter the 6-digit verification code")
+            return
+        }
+        when (val result = SmsVerification.verifyCodeManually(this, entered)) {
+            is SmsVerification.VerifyResult.Verified -> {
+                phoneInput.setText(result.phoneNumber)
+                verifyCodeInput.setText("")
+                toast("Phone number verified and synced to Watcher!")
+            }
+            is SmsVerification.VerifyResult.WrongCode -> {
+                toast("Incorrect code (${result.attemptsLeft} attempt(s) left)")
+            }
+            is SmsVerification.VerifyResult.Expired -> {
+                verifyCodeInput.setText("")
+                toast("Verification code expired. Send a new invite to try again.")
+            }
+            is SmsVerification.VerifyResult.TooManyWrongAttempts -> {
+                verifyCodeInput.setText("")
+                toast("Too many incorrect guesses. Send a new invite to try again.")
+            }
+            is SmsVerification.VerifyResult.NoPending -> {
+                toast("No pending verification. Send an invite first.")
+            }
+        }
+        refreshStatus()
+    }
+
+    private fun clearSavedPhoneNumber() {
+        SmsVerification.cancelPending(this)
+        Prefs.setSmsPhoneNumber(this, "")
+        phoneInput.setText("")
+        verifyCodeInput.setText("")
+        SmsAlerts.clearQueue(this)
         WatcherMessages.syncConfig(this)
         DailyStatusWorker.syncSchedule(this)
         WeeklySummaryWorker.syncSchedule(this)
-        toast("Phone number saved and synced to Watcher")
+        toast("Phone number cleared; SMS alerts disabled")
         refreshStatus()
     }
 
     private fun sendTestSms() {
         val number = Prefs.getSmsPhoneNumber(this)
         if (!Prefs.isValidPhoneNumber(number)) {
-            toast("Save a phone number first")
+            toast("Verify and save a phone number first")
             return
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.SEND_SMS), SMS_REQUEST)
+        if (!SmsVerification.hasSendSmsPermission(this)) {
+            requestSmsPermissions()
             return
         }
         val error = SmsAlerts.enqueue(
@@ -394,6 +621,18 @@ class SmsAlertsActivity : PinLockedActivity() {
             toast("Could not send: $error")
         }
         refreshStatus()
+    }
+
+    private fun showDailyStatusHelpDialog() {
+        showManagedDialog(
+            AeroGlassUi.createGlassDialog(
+                context = this,
+                title = getString(R.string.daily_status_help_title),
+                message = getString(R.string.daily_status_help_body),
+                positiveText = "Got It",
+                onPositive = { it.dismiss() },
+            ),
+        )
     }
 
     private fun showTimePicker() {
@@ -487,14 +726,74 @@ class SmsAlertsActivity : PinLockedActivity() {
 
     private fun refreshStatus() {
         if (!::statusView.isInitialized) return
-        val hasPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) ==
-            PackageManager.PERMISSION_GRANTED
-        val hasNumber = Prefs.isValidPhoneNumber(Prefs.getSmsPhoneNumber(this))
-        restrictedBtn.visibility = if (hasPerm) View.GONE else View.VISIBLE
-        permBtn.text = if (hasPerm) "SMS Permission: Granted" else "Grant SMS Permission"
-        permBtn.isEnabled = !hasPerm
+        val hasSend = SmsVerification.hasSendSmsPermission(this)
+        val hasReceive = SmsVerification.hasReceiveSmsPermission(this)
+        val savedNumber = Prefs.getSmsPhoneNumber(this)
+        val hasNumber = Prefs.isValidPhoneNumber(savedNumber)
+        val pending = SmsVerification.getPending(this)
+        val rateLimit = SmsVerification.getSendRateLimit(this)
+
+        verifiedStatusView.text = if (hasNumber) {
+            "Verified number: $savedNumber"
+        } else {
+            "No verified number yet. Enter a number below to send a verification invite."
+        }
+        verifiedStatusView.setTextColor(
+            if (hasNumber) AeroGlassUi.ACCENT_SKY else AeroGlassUi.TEXT_SECONDARY,
+        )
+
+        clearNumberBtn.visibility = if (hasNumber) View.VISIBLE else View.GONE
+        sendInviteBtn.isEnabled = rateLimit.allowed
+
+        if (pending != null) {
+            pendingPanel.visibility = View.VISIBLE
+            val autoNote = if (hasReceive) {
+                "Ask them to share the 6-digit code with you, or reply to the text with the code to verify automatically."
+            } else {
+                "Ask them to share the 6-digit code with you to enter below (grant SMS receive permission for automatic reply verification)."
+            }
+            pendingInfoView.text = "Invite sent to ${pending.phoneNumber}. $autoNote"
+            resendInviteBtn.isEnabled = rateLimit.allowed
+        } else {
+            pendingPanel.visibility = View.GONE
+        }
+
+        if (!rateLimit.allowed) {
+            cooldownView.visibility = View.VISIBLE
+            cooldownView.text = rateLimit.reason.orEmpty()
+            scheduleCooldownTicker(if (rateLimit.isLongCooldown) 15_000L else 1_000L)
+        } else {
+            stopCooldownTicker()
+            if (rateLimit.attemptsRemaining < SmsVerification.MAX_SENDS_BEFORE_COOLDOWN) {
+                cooldownView.visibility = View.VISIBLE
+                cooldownView.text =
+                    "Invite attempts remaining before cooldown: ${rateLimit.attemptsRemaining} of ${SmsVerification.MAX_SENDS_BEFORE_COOLDOWN}"
+            } else {
+                cooldownView.visibility = View.GONE
+            }
+        }
+
+        restrictedBtn.visibility = if (hasSend) View.GONE else View.VISIBLE
+        permBtn.text = when {
+            hasSend && hasReceive -> "SMS Permissions: Granted"
+            hasSend -> "Enable Auto-Verify SMS Replies"
+            else -> "Grant SMS Permissions"
+        }
+        permBtn.isEnabled = !(hasSend && hasReceive)
         testBtn.isEnabled = hasNumber
         statusView.text = SmsAlerts.statusSummary(this)
+    }
+
+    private fun scheduleCooldownTicker(delayMs: Long) {
+        stopCooldownTicker()
+        val tick = Runnable { refreshStatus() }
+        cooldownTicker = tick
+        mainHandler.postDelayed(tick, delayMs)
+    }
+
+    private fun stopCooldownTicker() {
+        cooldownTicker?.let { mainHandler.removeCallbacks(it) }
+        cooldownTicker = null
     }
 
     private fun openAppsSettings() {
@@ -521,7 +820,7 @@ class SmsAlertsActivity : PinLockedActivity() {
                 message = "On Android 13+ and GrapheneOS, Android hides \"Allow restricted settings\" if App Info is opened directly. You must open it from Settings → Apps → All apps:\n\n" +
                     "1. Tap Open Apps Settings below (or go to Settings → Apps → See all apps) and select Take a Break.\n\n" +
                     "2. Tap the ⋮ menu in the top-right corner (or scroll down) and enable Allow restricted settings.\n\n" +
-                    "3. Return here and tap Grant SMS Permission (or enable SMS under Permissions → SMS).",
+                    "3. Return here and tap Grant SMS Permissions (or enable SMS under Permissions → SMS).",
                 positiveText = "Open Apps Settings",
                 onPositive = { dlg ->
                     dlg.dismiss()
